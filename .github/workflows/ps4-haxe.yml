@@ -12,11 +12,13 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       OO_TOOLCHAIN_VERSION: v0.5.4
       OO_TOOLCHAIN_ASSET: toolchain-llvm-18.tar.gz
       HAXE_VERSION: 4.3.7
       NEKO_VERSION: 2.4.1
+      LIME_NDLL_VERSION: 8.3.0
       # hxcpp commit pinned in hmm.json.
       HXCPP_COMMIT: 0376e9b19af9a4d91f9d9afc131a358467856a10
       PS4_WORKSPACE: ${{ github.workspace }}
@@ -29,10 +31,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld curl git tar xz-utils g++ \
-            libx11-dev libxi-dev libxext-dev libxinerama-dev libxrandr-dev \
-            libgl-dev libgl1-mesa-dev libasound2-dev libpulse-dev \
-            libwayland-dev libwayland-bin wayland-protocols
+          sudo apt-get install -y clang lld curl git tar xz-utils g++ unzip
 
       - name: Install legacy libssl1.1 for PkgTool.Core
         run: |
@@ -113,16 +112,39 @@ jobs:
           git checkout --detach FETCH_HEAD
           git submodule update --init --recursive
           git apply "$GITHUB_WORKSPACE/ps4/lime/lime-8.3.0.patch"
-          mkdir -p project/src/backend/ps4 project/src/graphics/format
+          mkdir -p project/src/backend/ps4 project/src/graphics/format project/lib
           cp "$GITHUB_WORKSPACE/ps4/lime/PS4Application.cpp" project/src/backend/ps4/
           cp "$GITHUB_WORKSPACE/ps4/lime/PS4System.cpp" project/src/backend/ps4/
+          cp "$GITHUB_WORKSPACE/ps4/lime/PS4Font.cpp" project/src/backend/ps4/
+          cp "$GITHUB_WORKSPACE/ps4/lime/PS4Audio.cpp" project/src/backend/ps4/
+          cp "$GITHUB_WORKSPACE/ps4/lime/PS4UI.cpp" project/src/backend/ps4/
           cp "$GITHUB_WORKSPACE/ps4/lime/PS4ImageFormats.cpp" project/src/graphics/format/
+          cp -r "$GITHUB_WORKSPACE/ps4/lime/stb" project/lib/
           mkdir -p tools/platforms
           cp "$GITHUB_WORKSPACE/ps4/lime/PS4Platform.hx" tools/platforms/
           haxelib dev lime "$RUNNER_TEMP/lime"
 
-      - name: Build Lime host compiler
-        run: haxelib run lime rebuild cpp
+          # The pinned checkout ships a prebuilt tools.n without the PS4
+          # target, so rebuild the CLI from the patched sources.
+          (cd tools && haxe tools.hxml)
+          test -f tools/tools.n
+
+          echo "PS4_LIME_PROJECT=$RUNNER_TEMP/lime" >> "$GITHUB_ENV"
+
+      - name: Fetch prebuilt Lime host runtime
+        run: |
+          # The Lime CLI loads lime.ndll at startup, even when targeting PS4.
+          # The Git checkout does not contain it; use the Linux64 ndll from
+          # the matching Haxelib release instead of building SDL for the host.
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/lime-$LIME_NDLL_VERSION.zip" \
+            "https://lib.haxe.org/p/lime/$LIME_NDLL_VERSION/download/"
+          mkdir -p "$RUNNER_TEMP/lime-release"
+          unzip -q "$RUNNER_TEMP/lime-$LIME_NDLL_VERSION.zip" -d "$RUNNER_TEMP/lime-release"
+          LIME_NDLL="$(find "$RUNNER_TEMP/lime-release" -path '*/ndll/Linux64/lime.ndll' -print -quit)"
+          test -n "$LIME_NDLL"
+          mkdir -p "$RUNNER_TEMP/lime/ndll/Linux64"
+          cp "$LIME_NDLL" "$RUNNER_TEMP/lime/ndll/Linux64/"
+          ls -la "$RUNNER_TEMP/lime/ndll/Linux64"
 
       - name: Build HaxeFlixel PS4 demo
         working-directory: ps4/flixel

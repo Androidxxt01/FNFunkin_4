@@ -7,6 +7,25 @@ import flixel.FlxSprite;
 import flixel.util.FlxColor;
 import openfl.display.Sprite;
 
+// Compile the patched Lime native sources straight into the application and
+// link them with the PS4 toolchain. STATIC_LINK makes the Lime CFFI prims
+// register through static initializers instead of a runtime library load.
+@:buildXml("
+<import name='${PS4_LIME_PROJECT}/project/Build.xml' />
+<target id='default'>
+	<target id='haxe' />
+</target>
+<target id='haxe'>
+	<files id='lime' />
+	<files id='native-toolkit-glad' if='LIME_GLAD' />
+	<files id='native-toolkit-zlib' if='LIME_ZLIB' />
+	<files id='native-toolkit-lzma' if='LIME_LZMA' />
+</target>
+<compiler id='ps4'>
+	<flag value='-DPS4' />
+	<flag value='-DSTATIC_LINK' />
+</compiler>
+")
 class Main extends Sprite {
 	public function new() {
 		super();

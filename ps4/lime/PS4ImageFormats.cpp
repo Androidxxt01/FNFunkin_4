@@ -4,6 +4,7 @@
 #include <graphics/format/SVG.h>
 #include <graphics/ImageBuffer.h>
 #include <utils/File.h>
+#include <cstring>
 #include <vector>
 
 #define STBI_ONLY_PNG

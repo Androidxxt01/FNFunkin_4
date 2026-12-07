@@ -8,7 +8,7 @@
 #include <ui/FileDialog.h>
 #include <ui/KeyCode.h>
 #include <utils/File.h>
-#include <graphics/DisplayMode.h>
+#include <system/DisplayMode.h>
 #include <math/Rectangle.h>
 #include <orbis/libkernel.h>
 #include <pthread.h>
@@ -43,7 +43,7 @@ int System::GetFirstGyroscopeSensorId(){return -1;} int System::GetFirstAccelero
 double System::GetTimer(){return (double)sceKernelGetProcessTime()*1000.0;}
 SystemTheme System::GetTheme(){return UNKNOWN;} void System::OpenFile(const char*){} void System::OpenURL(const char*,const char*){}
 const char *System::GetHint(const char*){return nullptr;} void System::SetHint(const char*,const char*){}
-void System::GCEnterBlocking(){gc_enter_blocking();} void System::GCExitBlocking(){gc_exit_blocking();} void System::GCTryEnterBlocking(){gc_try_enter_blocking();} void System::GCTryExitBlocking(){gc_try_exit_blocking();}
+void System::GCEnterBlocking(){gc_enter_blocking();} void System::GCExitBlocking(){gc_exit_blocking();} void System::GCTryEnterBlocking(){gc_try_blocking();} void System::GCTryExitBlocking(){gc_try_unblocking();}
 
 char *Clipboard::GetText(){return nullptr;} bool Clipboard::HasText(){return false;} bool Clipboard::SetText(const char*){return false;}
 void *Cursor::GetSystemCursor(SystemCursor){return nullptr;}

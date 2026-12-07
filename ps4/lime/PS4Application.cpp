@@ -12,7 +12,7 @@
 #include <orbis/SystemService.h>
 #include <orbis/UserService.h>
 #include <orbis/Pad.h>
-#include <orbis/PigletVSH.h>
+#include <orbis/Pigletv2VSH.h>
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <unistd.h>
@@ -151,7 +151,7 @@ public:
     if (scePadReadState(s_pad,&data)<0) return;
     uint32_t now=data.buttons;
     const uint32_t mask[]={ORBIS_PAD_BUTTON_LEFT,ORBIS_PAD_BUTTON_RIGHT,ORBIS_PAD_BUTTON_UP,ORBIS_PAD_BUTTON_DOWN,ORBIS_PAD_BUTTON_CROSS,ORBIS_PAD_BUTTON_CIRCLE};
-    const int code[]={0x40000050,0x4000004f,0x40000052,0x40000051,0x0d,0x1b};
+    const int code[]={37,39,38,40,0x0d,0x1b};
     for (int i=0;i<6;i++) if ((now^s_previousButtons)&mask[i]) {
       KeyEvent e{}; e.keyCode=code[i]; e.type=(now&mask[i])?KEY_DOWN:KEY_UP; e.windowID=1; e.timestamp=sceKernelGetProcessTime()/1000.0; KeyEvent::Dispatch(&e);
     }
@@ -166,8 +166,7 @@ Application *CreateApplication() {
   sceSystemServiceHideSplashScreen();
   if (!loadPigletModules()) printf("[lime-ps4] required Piglet modules unavailable\n");
   if (scePadInit()==0) {
-    OrbisUserServiceInitializeParams p{}; p.priority=ORBIS_KERNEL_PRIO_FIFO_LOWEST;
-    if (sceUserServiceInitialize(&p)==0) { int user=-1; if (sceUserServiceGetInitialUser(&user)==0) s_pad=scePadOpen(user,0,0,nullptr); }
+    if (sceUserServiceInitialize(nullptr)==0) { int user=-1; if (sceUserServiceGetInitialUser(&user)==0) s_pad=scePadOpen(user,0,0,nullptr); }
   }
   return new PS4Application();
 }

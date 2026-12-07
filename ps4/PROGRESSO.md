@@ -144,12 +144,74 @@ desenhe um sprite e o mova pelo controle. Áudio está fora deste ciclo.
   As dependências transitivas dos sprx ainda precisam ser confirmadas no
   console.
 
+## Compilação estática do Lime no app (2026-12-07)
+
+- O Lime nativo não é mais compilado como biblioteca separada nem pelo
+  `lime rebuild cpp` do host. As fontes de `project/Build.xml` do checkout
+  fixado são importadas para o `Build.xml` do app com `@:buildXml` em
+  `ps4/flixel/src/Main.hx`:
+  `<import name="${PS4_LIME_PROJECT}/project/Build.xml" />`, e o alvo `haxe`
+  inclui os grupos `lime`, `native-toolkit-glad`, `native-toolkit-zlib` e
+  `native-toolkit-lzma`.
+- `STATIC_LINK` entra como macro de C++ no `<compiler id="ps4">`, não como
+  define do hxcpp: definir `static_link` troca o `haxelink` para `ar` e omite
+  `__main__`, deixando o app sem `main()`. Com a macro, o `haxelink` continua
+  `exe`, o alvo inclui `__main__` e o `CFFIPrime.h` registra cada prim em
+  `hx_register_prim` (init estático) em vez de carregar `lime.ndll`.
+- O `<import>` também traz o alvo `default` do Lime (`<target id="lime"/>`),
+  que substituiria o `default` do hxcpp. O `Main.hx` redefine
+  `<target id="default"><target id="haxe" /></target>` logo após o import.
+- `ps4/lime/lime-8.3.0.patch` foi estendido:
+  - `unless="ps4"` em cairo, efsw, freetype, harfbuzz, ogg, opus, dr_libs,
+    openal, pixman e SDL;
+  - `-DLIME_OPENGL_GL` com `unless="ps4"` (o define `linux=1` deixava o
+    caminho desktop ativo) e `-DLIME_OPENGL_GLES2` na seção `ps4`;
+  - `-Iinclude` trocado por `-I${NATIVE_TOOLKIT_PATH}/../include`, porque
+    flags relativas não são rebaseadas para o diretório do grupo;
+  - `-I${NATIVE_TOOLKIT_PATH}` na seção `ps4` para `<stb/stb_image.h>`;
+  - `PS4Font.cpp` (stub de FreeType), `PS4Audio.cpp` (stubs dos cinco
+    decoders) e `PS4UI.cpp` (clipboard, file dialog, gamepad, joystick,
+    key code e touch) adicionados à seção `ps4`;
+  - `glad/src/gl.c` com `unless="ps4"` e `gles2.c` com `if="... || ps4"`;
+  - `OpenGLBindings.cpp` inclui `<orbis/Pigletv2VSH.h>` antes de
+    `<EGL/egl.h>` (o `__PIGLET__` define `OrbisPglWindow` em `eglplatform.h`)
+    e `gladLoadGLES2` usa `eglGetProcAddress`.
+- `PS4Platform.hx` passou a definir `ps4` (minúsculo, usado nas condições do
+  `Build.xml`), `PS4_LIME_PROJECT`, `NATIVE_TOOLKIT_PATH` absoluto,
+  `NATIVE_DIR` e `OO_PS4_TOOLCHAIN`.
+- O checkout fixado traz `tools/tools.n` pré-compilado sem `PS4Platform`; o
+  workflow roda `haxe tools.hxml` em `tools/` depois de copiar o backend.
+- O `ps4.ndll` do host é copiado da release Haxelib 8.3.0 só para a CLI
+  carregar no startup; ele não entra no app.
+- Correções nos stubs: `PS4System.cpp` usa `<system/DisplayMode.h>`,
+  `gc_try_blocking`/`gc_try_unblocking` e `sceUserServiceInitialize(nullptr)`
+  (o toolchain não define `OrbisUserServiceInitializeParams` nem
+  `ORBIS_KERNEL_PRIO_FIFO_LOWEST`).
+- Teclas do controle remapeadas para setas/Enter/Esc (`37/39/38/40/13/27`),
+  para casar com `FlxG.keys.pressed.LEFT` e afins.
+- **Stubs de UI.** `ExternalInterface.cpp` chama as classes SDL mesmo quando
+  os `.cpp` delas não entram no build. `PS4UI.cpp` implementa
+  `Clipboard::{GetText,HasText,SetText}`, `FileDialog::{OpenDirectory,OpenFile,SaveFile}`,
+  `Gamepad`/`Joystick` (`Connect`, `Disconnect`, `GetInstanceID`, GUID/nome,
+  eixos/botões/hats, rumble e LED), `KeyCode::{FromScanCode,ToScanCode}`
+  (identidade) e `Touch::{GetDevices,GetDeviceName,GetDeviceType}`. Entrada
+  real continua vindo de `PS4Application::pollPad`.
+- **Semântica do Build.xml do hxcpp confirmada na fonte.** `<section>` dentro
+  de `<files>` não cria grupo novo: todo `<compilerflag>` da seção vale para o
+  grupo inteiro, então `-DLIME_OPENGL_GLES2` da seção `ps4` também alcança
+  `OpenGLBindings.cpp`. `<import>` resolve caminhos relativos contra o
+  diretório do Build.xml importado (`forceRelative`), por isso
+  `NATIVE_TOOLKIT_PATH` é absoluto. E `compilerflag` só é lido dentro de
+  grupos de arquivos; `-DPS4`/`-DSTATIC_LINK` ficam no `<compiler id="ps4">`
+  do `Main.hx`.
+
 ## Próximos passos
 
-1. **CI:** substituir o build nativo do Lime host pela cópia do `lime.ndll`
-   8.3.0 Linux64; rodar `haxelib run lime build ps4 -verbose` e corrigir os
-   erros de compilação do backend PS4 (includes do Piglet, libs de link,
-   seções `ps4` do `project/Build.xml`).
+1. **CI:** rodar `haxelib run lime build ps4 -verbose` com o Lime compilado
+   estaticamente e corrigir os erros de compilação/linkagem que aparecerem.
+   O primeiro run deste ciclo ainda não existe; os pontos mais prováveis são
+   headers do `project/src` que assumem SDL, símbolos C++ que o toolchain da
+   PS4 não tem e a ordem de init estático dos prims.
 2. **Console:** com o PKG `ps4-haxe` gerado, instalar
    `IV0000-FNFN00002_00-HAXEPS4000000000.pkg` e conferir:
    - fundo azul (`0, 0, 160`) e sprite branco;

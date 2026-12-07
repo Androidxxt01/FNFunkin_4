@@ -1,31 +1,75 @@
 diff --git a/project/Build.xml b/project/Build.xml
-index d863cb51..0d54890d 100644
+index d863cb51..24f16896 100644
 --- a/project/Build.xml
 +++ b/project/Build.xml
-@@ -28,7 +28,7 @@
+@@ -16,19 +16,19 @@
+ 	<set name="HXCPP_IOS_MIN_VERSION" value="16.0" if="iphone" />
+ 	<setenv name="MACOSX_DEPLOYMENT_TARGET" value="11" if="mac" />
+ 
+-	<set name="LIME_CAIRO" value="1" />
+-	<set name="LIME_EFSW" value="1" if="windows || mac || linux" />
+-	<set name="LIME_FREETYPE" value="1" />
+-	<set name="LIME_HARFBUZZ" value="1" />
++	<set name="LIME_CAIRO" value="1" unless="ps4" />
++	<set name="LIME_EFSW" value="1" if="windows || mac || linux" unless="ps4" />
++	<set name="LIME_FREETYPE" value="1" unless="ps4" />
++	<set name="LIME_HARFBUZZ" value="1" unless="ps4" />
+ 	<set name="LIME_LZMA" value="1" />
+-	<set name="LIME_OGG" value="1" />
+-	<set name="LIME_OPUS" value="1" />
+-	<set name="LIME_DR_LIBS" value="1" />
+-	<set name="LIME_OPENAL" value="1" if="windows || linux || mac || android || iphone" />
++	<set name="LIME_OGG" value="1" unless="ps4" />
++	<set name="LIME_OPUS" value="1" unless="ps4" />
++	<set name="LIME_DR_LIBS" value="1" unless="ps4" />
++	<set name="LIME_OPENAL" value="1" if="windows || linux || mac || android || iphone" unless="ps4" />
  	<set name="LIME_OPENGL" value="1" />
  	<set name="LIME_GLAD" value="1" if="LIME_OPENGL" unless="iphone" />
- 	<set name="LIME_PIXMAN" value="1" />
+-	<set name="LIME_PIXMAN" value="1" />
 -	<set name="LIME_SDL" value="1" />
++	<set name="LIME_PIXMAN" value="1" unless="ps4" />
 +	<set name="LIME_SDL" value="1" unless="ps4" />
  	<set name="LIME_SDL_IMAGE" value="1" if="LIME_SDL" />
  	<set name="LIME_ZLIB" value="1" />
  
-@@ -181,6 +181,13 @@
+@@ -40,7 +40,7 @@
+ 
+ 	<files id="lime">
+ 
+-		<compilerflag value="-Iinclude" />
++		<compilerflag value="-I${NATIVE_TOOLKIT_PATH}/../include" />
+ 
+ 		<section if="apple">
+ 
+@@ -160,7 +160,7 @@
+ 
+ 			</section>
+ 
+-			<compilerflag value="-DLIME_OPENGL_GL" if="windows || mac || linux" />
++			<compilerflag value="-DLIME_OPENGL_GL" if="windows || mac || linux" unless="ps4" />
+ 			<compilerflag value="-DLIME_OPENGL_GLES2" if="android || iphone" />
+ 			<compilerflag value="-DLIME_OPENGL" />
+ 
+@@ -181,6 +181,18 @@
  
  		</section>
  
 +		<section if="ps4">
 +			<compilerflag value="-DLIME_OPENGL_GLES2" />
 +			<compilerflag value="-I${OO_PS4_TOOLCHAIN}/include" />
++			<compilerflag value="-I${NATIVE_TOOLKIT_PATH}" />
 +			<file name="src/backend/ps4/PS4Application.cpp" />
++			<file name="src/backend/ps4/PS4System.cpp" />
++			<file name="src/backend/ps4/PS4Font.cpp" />
++			<file name="src/backend/ps4/PS4Audio.cpp" />
++			<file name="src/backend/ps4/PS4UI.cpp" />
 +			<file name="src/graphics/format/PS4ImageFormats.cpp" />
 +		</section>
 +
  		<section if="LIME_SDL_IMAGE">
  
  			<compilerflag value="-I${NATIVE_TOOLKIT_PATH}/sdl_image/include" />
-@@ -231,25 +238,26 @@
+@@ -231,25 +243,26 @@
  		<file name="src/math/Rectangle.cpp" />
  		<file name="src/math/Vector2.cpp" />
  		<file name="src/system/CFFIPointer.cpp" />
@@ -62,23 +106,40 @@ index d863cb51..0d54890d 100644
  
  	</files>
  
+diff --git a/project/lib/glad-files.xml b/project/lib/glad-files.xml
+index 2393a0f2..69a03113 100644
+--- a/project/lib/glad-files.xml
++++ b/project/lib/glad-files.xml
+@@ -4,9 +4,9 @@
+ 
+ 		<compilerflag value="-I${NATIVE_TOOLKIT_PATH}/glad/include" />
+ 
+-		<file name="${NATIVE_TOOLKIT_PATH}/glad/src/gl.c" if="windows || mac || linux" />
++		<file name="${NATIVE_TOOLKIT_PATH}/glad/src/gl.c" if="windows || mac || linux" unless="ps4" />
+ 
+-		<file name="${NATIVE_TOOLKIT_PATH}/glad/src/gles2.c" if="android || rpi" />
++		<file name="${NATIVE_TOOLKIT_PATH}/glad/src/gles2.c" if="android || rpi || ps4" />
+ 
+ 	</files>
+ 
 diff --git a/project/src/bindings/opengl/OpenGLBindings.cpp b/project/src/bindings/opengl/OpenGLBindings.cpp
-index 40a6bf67..8413c73b 100644
+index 40a6bf67..18a53944 100644
 --- a/project/src/bindings/opengl/OpenGLBindings.cpp
 +++ b/project/src/bindings/opengl/OpenGLBindings.cpp
-@@ -2,7 +2,11 @@
+@@ -2,7 +2,12 @@
  
  #include <hx/CFFIPrime.h>
  #include <map>
 +#ifndef PS4
  #include <SDL3/SDL.h>
 +#else
++#include <orbis/Pigletv2VSH.h>
 +#include <EGL/egl.h>
 +#endif
  #include <string>
  #include <system/CFFIPointer.h>
  #include <system/Mutex.h>
-@@ -2115,8 +2119,12 @@ namespace lime
+@@ -2115,8 +2120,12 @@ namespace lime
  #if defined(LIME_GLAD)
  
  #ifdef LIME_OPENGL_GLES2
