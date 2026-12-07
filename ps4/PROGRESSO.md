@@ -31,6 +31,9 @@ Compilar **Haxe de verdade** (não C++ simulando Haxe) para PS4 usando o
   - Escrita de log feita pelo próprio Haxe (`sys.io.File.append` em
     `/data/funkin/log.txt`), com criação de `/data/funkin` via
     `sys.FileSystem.createDirectory`.
+  - **CI verde:** workflow `PS4 Haxe Demo` (`47794609783`) gerou o PKG
+    `IV0000-FNFN00002_00-HAXEPS4000000000.pkg` (6.4 MiB, magic `7f 43 4e 54`,
+    Content ID correto com 36 caracteres) e publicou o artefato `ps4-haxe`.
 
 ## O que falhou / precisou de correção
 
@@ -54,18 +57,27 @@ Compilar **Haxe de verdade** (não C++ simulando Haxe) para PS4 usando o
 9. **`PkgTool.Core` é .NET Core 3.0 e precisa de `libssl1.1`.** O workflow
    instala o `.deb` antigo e define
    `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`, igual ao hello.
+10. **Content ID precisa ter exatamente 36 caracteres.** O primeiro valor
+    tinha 35 e o `PkgTool.Core` abortava com
+    `Content ID must be 36 characters long`. Corrigido para
+    `IV0000-FNFN00002_00-HAXEPS4000000000`.
 
-## Próximo passo
+## Próximo passo (requer console)
 
-1. Rodar o workflow `PS4 Haxe Demo` no GitHub Actions.
-2. Corrigir eventuais erros de CI (ler só o final do log com
-   `gh run view --log-failed | tail -n 60`).
-3. Baixar o artefato `ps4-haxe` e testar no console:
-   - fundo azul;
-   - quadrado andando;
-   - X troca a cor;
-   - Options sai;
-   - conferir `/data/funkin/log.txt`.
+O build e o empacotamento estão concluídos. Falta validar no PS4:
+
+1. Baixar o artefato `ps4-haxe` da run `47794609783` (ou da última run verde).
+2. Instalar `IV0000-FNFN00002_00-HAXEPS4000000000.pkg` no console.
+3. Abrir o app e conferir:
+   - fundo azul (`0, 0, 160`);
+   - quadrado branco andando da esquerda para a direita;
+   - **X** alterna o quadrado entre branco e laranja;
+   - **Options** encerra o app;
+   - `/data/funkin/log.txt` existe e contém as linhas
+     `=== FNF PS4 Haxe demo boot ===`, `ps4_init ok` e os eventos de X/exit.
+
+Se algum item falhar, a próxima ação é coletar `log.txt` e/ou o output do
+console e ajustar `native/ps4_native.cpp`.
 
 ## Observações
 
