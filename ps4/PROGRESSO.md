@@ -188,6 +188,14 @@ desenhe um sprite e o mova pelo controle. Áudio está fora deste ciclo.
   `flixel`/`openfl`.
 - O `ps4.ndll` do host é copiado da release Haxelib 8.3.0 só para a CLI
   carregar no startup; ele não entra no app.
+- **A CLI não pode usar o `lime.ndll` da release.** O checkout fixado do
+  FunkinCrew/lime é 8.3.1 pós-release e a seção Neko de `NativeCFFI.hx` espera
+  34 prims que o ndll 8.3.0/8.3.1 não exporta (o primeiro é
+  `lime_bytes_write_file`). A solução é `-nocffi`: o `__init__` de
+  `CommandLineTools` desliga `CFFI.enabled` e o `CFFI.load` devolve um stub,
+  então a CLI roda sem carregar ndll nenhum. O build escreve hxml/Build.xml
+  com `sys.io.File`/hxp, não com os prims nativos; binários de asset ficam
+  fora deste ciclo.
 - Correções nos stubs: `PS4System.cpp` usa `<system/DisplayMode.h>`,
   `gc_try_blocking`/`gc_try_unblocking` e `sceUserServiceInitialize(nullptr)`
   (o toolchain não define `OrbisUserServiceInitializeParams` nem

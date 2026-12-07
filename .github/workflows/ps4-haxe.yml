@@ -155,7 +155,7 @@ jobs:
 
       - name: Build HaxeFlixel PS4 demo
         working-directory: ps4/flixel
-        run: haxelib run lime build ps4 -verbose
+        run: haxelib run lime build ps4 -verbose -nocffi
 
       - name: Package HaxeFlixel PS4 demo
         working-directory: ps4/haxe
