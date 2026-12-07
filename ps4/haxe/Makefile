@@ -26,7 +26,9 @@ all: $(CONTENT_ID).pkg
 elf: $(PROJDIR)/Main
 
 $(PROJDIR)/Main: $(wildcard src/*.hx) $(wildcard native/*) toolchain/ps4-toolchain.xml
-	haxe -cp src -main Main -cpp $(PROJDIR) $(HAXE_DEFINES)
+	# Keep DWARF in the ELF artifact so PS4 crash addresses can be resolved to
+	# hxcpp and native source locations with llvm-symbolizer.
+	haxe -debug -cp src -main Main -cpp $(PROJDIR) $(HAXE_DEFINES)
 
 $(CONTENT_ID).pkg: pkg.gp4
 	$(TOOLCHAIN)/bin/linux/PkgTool.Core pkg_build $< .
