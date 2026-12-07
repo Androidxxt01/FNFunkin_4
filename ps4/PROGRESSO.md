@@ -108,8 +108,10 @@ desenhe um sprite e o mova pelo controle. Áudio está fora deste ciclo.
   `pthread.h`.
 - Backend Lime 8.3.0 em `ps4/lime`: EGL/Piglet, janela, eventos de controle,
   diretórios e I/O básico. O workflow aplica o patch sobre o commit Lime de
-  `hmm.json`, instala as dependências HMM e compila o demo `ps4/flixel`. A
-  primeira execução ainda precisa validar o build nativo e o empacotamento.
+  `hmm.json`, instala as dependências HMM (omitindo apenas hxcpp, já preparado
+  pelo passo que busca o SHA fixado não anunciado pelo remoto) e compila o demo
+  `ps4/flixel`. A primeira execução parou na instalação do hxcpp antes de
+  compilar Lime; o filtro foi adicionado para permitir validar o build nativo.
 - Demo `ps4/flixel`: `FlxGame` desenha fundo azul e sprite branco, movido pelas
   setas do controle. O áudio continua desabilitado/fora do escopo.
 - Piglet carrega `libScePigletv2VSH.sprx` e

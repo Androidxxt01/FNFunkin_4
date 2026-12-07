@@ -72,12 +72,6 @@ jobs:
           echo "$NEKO_DIR" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$NEKO_DIR:$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
 
-      - name: Install hmm dependencies from hmm.json
-        run: |
-          haxelib setup "$RUNNER_TEMP/haxelib"
-          haxelib git hmm https://github.com/FunkinCrew/hmm funkin-patches
-          haxelib run hmm install -q
-
       - name: Configure haxelib and fetch pinned hxcpp
         run: |
           haxelib setup "$RUNNER_TEMP/haxelib"
@@ -97,6 +91,15 @@ jobs:
 
           haxelib dev hxcpp "$RUNNER_TEMP/hxcpp"
           haxelib list
+
+      - name: Install hmm dependencies from hmm.json
+        run: |
+          mkdir -p "$RUNNER_TEMP/ps4-deps"
+          jq 'del(.dependencies[] | select(.name == "hxcpp"))' \
+            "$GITHUB_WORKSPACE/hmm.json" > "$RUNNER_TEMP/ps4-deps/hmm.json"
+          cd "$RUNNER_TEMP/ps4-deps"
+          haxelib git hmm https://github.com/FunkinCrew/hmm funkin-patches
+          haxelib run hmm install -q
 
       - name: Prepare pinned Lime PS4 backend
         run: |
