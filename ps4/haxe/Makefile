@@ -12,6 +12,7 @@ NATIVE_DIR  := $(CURDIR)/native
 # Haxe/hxcpp defines. "linux" selects the POSIX thread/semaphore implementation
 # inside hxcpp; the C++ compiler still targets x86_64-pc-freebsd12-elf.
 HAXE_DEFINES := -D toolchain=ps4 -D HXCPP_X86_64 -D HXCPP_M64 -D linux \
+                -D HXCPP_SINGLE_THREADED_APP \
                 -D OO_PS4_TOOLCHAIN=$(TOOLCHAIN) -D NATIVE_DIR=$(NATIVE_DIR)
 
 # Binary assets shipped with the official toolchain sample. They are copied
