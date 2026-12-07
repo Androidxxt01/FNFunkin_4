@@ -8,10 +8,13 @@ import lime.tools.HXProject;
 
 class PS4Platform extends LinuxPlatform
 {
-	public function new(command:String, project:HXProject, targetFlags:Map<String, String>)
+	public function new(command:String, _project:HXProject, targetFlags:Map<String, String>)
 	{
-		super(command, project, targetFlags);
+		super(command, _project, targetFlags);
 
+		// LinuxPlatform's constructor replaces its project with a merged copy,
+		// so the haxedefs below must go on the inherited field, not on the
+		// argument passed to super().
 		targetDirectory = Path.combine(project.app.path, "ps4");
 
 		// The native Lime sources are compiled into the application, so the

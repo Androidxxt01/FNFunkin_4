@@ -12,7 +12,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
     env:
       OO_TOOLCHAIN_VERSION: v0.5.4
       OO_TOOLCHAIN_ASSET: toolchain-llvm-18.tar.gz

@@ -1,5 +1,5 @@
 diff --git a/project/Build.xml b/project/Build.xml
-index d863cb51..781f2a49 100644
+index d863cb51..9fdefb26 100644
 --- a/project/Build.xml
 +++ b/project/Build.xml
 @@ -16,19 +16,19 @@
@@ -50,11 +50,12 @@ index d863cb51..781f2a49 100644
  			<compilerflag value="-DLIME_OPENGL_GLES2" if="android || iphone" />
  			<compilerflag value="-DLIME_OPENGL" />
  
-@@ -181,6 +181,17 @@
+@@ -181,6 +181,18 @@
  
  		</section>
  
 +		<section if="ps4">
++			<compilerflag value="-DLIME_PS4" />
 +			<compilerflag value="-DLIME_OPENGL_GLES2" />
 +			<compilerflag value="-I${OO_PS4_TOOLCHAIN}/include" />
 +			<compilerflag value="-I${NATIVE_TOOLKIT_PATH}" />
@@ -68,7 +69,7 @@ index d863cb51..781f2a49 100644
  		<section if="LIME_SDL_IMAGE">
  
  			<compilerflag value="-I${NATIVE_TOOLKIT_PATH}/sdl_image/include" />
-@@ -231,25 +242,26 @@
+@@ -231,25 +243,26 @@
  		<file name="src/math/Rectangle.cpp" />
  		<file name="src/math/Vector2.cpp" />
  		<file name="src/system/CFFIPointer.cpp" />
@@ -122,14 +123,14 @@ index 2393a0f2..69a03113 100644
  	</files>
  
 diff --git a/project/src/bindings/opengl/OpenGLBindings.cpp b/project/src/bindings/opengl/OpenGLBindings.cpp
-index 40a6bf67..18a53944 100644
+index 40a6bf67..2d8c7e46 100644
 --- a/project/src/bindings/opengl/OpenGLBindings.cpp
 +++ b/project/src/bindings/opengl/OpenGLBindings.cpp
 @@ -2,7 +2,12 @@
  
  #include <hx/CFFIPrime.h>
  #include <map>
-+#ifndef PS4
++#ifndef LIME_PS4
  #include <SDL3/SDL.h>
 +#else
 +#include <orbis/Pigletv2VSH.h>
@@ -142,7 +143,7 @@ index 40a6bf67..18a53944 100644
  #if defined(LIME_GLAD)
  
  #ifdef LIME_OPENGL_GLES2
-+#ifdef PS4
++#ifdef LIME_PS4
 +			gladLoadGLES2((GLADloadfunc)eglGetProcAddress);
 +#else
  			gladLoadGLES2((GLADloadfunc)SDL_GL_GetProcAddress);

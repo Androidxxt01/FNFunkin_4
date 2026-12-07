@@ -22,7 +22,6 @@ import openfl.display.Sprite;
 	<files id='native-toolkit-lzma' if='LIME_LZMA' />
 </target>
 <compiler id='ps4'>
-	<flag value='-DPS4' />
 	<flag value='-DSTATIC_LINK' />
 </compiler>
 ")

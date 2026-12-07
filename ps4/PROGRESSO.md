@@ -221,16 +221,35 @@ desenhe um sprite e o mova pelo controle. Áudio está fora deste ciclo.
   `OpenGLBindings.cpp`. `<import>` resolve caminhos relativos contra o
   diretório do Build.xml importado (`forceRelative`), por isso
   `NATIVE_TOOLKIT_PATH` é absoluto. E `compilerflag` só é lido dentro de
-  grupos de arquivos; `-DPS4`/`-DSTATIC_LINK` ficam no `<compiler id="ps4">`
-  do `Main.hx`.
+  grupos de arquivos; `-DSTATIC_LINK` fica no `<compiler id="ps4">` do
+  `Main.hx`.
+- **`LinuxPlatform` troca o objeto do projeto.** O construtor monta um
+  projeto `defaults`, faz `defaults.merge(project)` e atribui o resultado ao
+  campo `project`. Quem chama `super()` e depois escreve em
+  `project.haxedefs` está escrevendo no argumento antigo, não no projeto
+  usado pelo build. Foi por isso que o primeiro build real saiu com
+  `No specified toolchain`, `obj/linux64` e `g++`: sem `toolchain=ps4` o
+  hxcpp caiu no toolchain Linux, sem `ps4` as seções do `Build.xml` do Lime
+  ligaram SDL/cairo/freetype e o `-DPS4` do `<compiler>` virou macro de C++.
+  `PS4Platform` agora recebe `_project` e escreve em `project` (o campo).
+- **`-DPS4` não pode ser macro de C++.** O Flixel gera
+  `FlxGamepadMappedInput::PS4(int id)` no C++; com `-DPS4` o preprocessador
+  troca o nome por `1` e o build morre em
+  `expected unqualified-id before numeric constant`. O guard do
+  `OpenGLBindings.cpp` passou a ser `LIME_PS4`, definido só no grupo nativo
+  `lime` pela seção `ps4`; o define Haxe `PS4` continua para `#if PS4`.
+- O `timeout-minutes` do job subiu para 120 porque o build estático compila
+  o runtime do hxcpp, as fontes nativas do Lime e o C++ gerado de
+  OpenFL/Flixel na mesma passada.
 
 ## Próximos passos
 
-1. **CI:** rodar `haxelib run lime build ps4 -verbose` com o Lime compilado
-   estaticamente e corrigir os erros de compilação/linkagem que aparecerem.
-   O primeiro run deste ciclo ainda não existe; os pontos mais prováveis são
-   headers do `project/src` que assumem SDL, símbolos C++ que o toolchain da
-   PS4 não tem e a ordem de init estático dos prims.
+1. **CI:** o primeiro build real chegou ao `haxe release.hxml` e parou no
+   conflito do `-DPS4`. Com o projeto/haxedefs corrigidos, o próximo run
+   deve entrar no toolchain `ps4` (clang++/`ld.lld`) e compilar só a seção
+   `ps4` do Lime. Os pontos mais prováveis agora são headers do
+   `project/src` que assumem SDL, símbolos C++ que o toolchain da PS4 não
+   tem e a ordem de init estático dos prims.
 2. **Console:** com o PKG `ps4-haxe` gerado, instalar
    `IV0000-FNFN00002_00-HAXEPS4000000000.pkg` e conferir:
    - fundo azul (`0, 0, 160`) e sprite branco;
