@@ -111,8 +111,9 @@ desenhe um sprite e o mova pelo controle. Áudio está fora deste ciclo.
   `hmm.json`, instala as dependências HMM (omitindo apenas hxcpp, já preparado
   pelo passo que busca o SHA fixado não anunciado pelo remoto) e compila o demo
   `ps4/flixel`. O install de dependências passou; a execução parou porque o
-  checkout Git não inclui `lime.ndll`, exigido pela CLI Lime no host. O workflow
-  agora compila o Lime host após inicializar os submódulos e antes do target PS4.
+  checkout Git não inclui `lime.ndll`, exigido pela CLI Lime no host. A
+  compilação do Lime host então pediu `wayland-scanner`; o workflow instala os
+  pacotes de desenvolvimento Linux/Wayland/áudio requeridos antes do rebuild.
 - Demo `ps4/flixel`: `FlxGame` desenha fundo azul e sprite branco, movido pelas
   setas do controle. O áudio continua desabilitado/fora do escopo.
 - Piglet carrega `libScePigletv2VSH.sprx` e

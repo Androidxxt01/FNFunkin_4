@@ -29,7 +29,10 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld curl git tar xz-utils
+          sudo apt-get install -y clang lld curl git tar xz-utils g++ \
+            libx11-dev libxi-dev libxext-dev libxinerama-dev libxrandr-dev \
+            libgl-dev libgl1-mesa-dev libasound2-dev libpulse-dev \
+            libwayland-dev libwayland-bin wayland-protocols
 
       - name: Install legacy libssl1.1 for PkgTool.Core
         run: |
