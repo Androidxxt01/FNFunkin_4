@@ -5,5 +5,4 @@
 	<window width="1920" height="1080" fps="60" hardware="true" vsync="true" />
 	<source path="src" />
 	<haxelib name="flixel" />
-	<define name="openfl" />
 </project>

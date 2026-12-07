@@ -195,6 +195,12 @@ desenhe um sprite e o mova pelo controle. Áudio está fora deste ciclo.
   então a CLI roda sem carregar ndll nenhum. O build escreve hxml/Build.xml
   com `sys.io.File`/hxp, não com os prims nativos; binários de asset ficam
   fora deste ciclo.
+- **Não declarar `<define name="openfl" />` no `project.xml`.** Um define nu
+  vale `"1"` e o `ProjectXMLParser` só grava a versão do haxelib quando o nome
+  ainda não existe, então `#if (openfl < version("9.2.2"))` do
+  `FlxDefines` quebra com `Invalid version string "1"`. Basta
+  `<haxelib name="flixel" />`: o `include.xml` do flixel adiciona `openfl`,
+  que por sua vez adiciona `lime`, e o Lime grava `openfl=<versão>`.
 - Correções nos stubs: `PS4System.cpp` usa `<system/DisplayMode.h>`,
   `gc_try_blocking`/`gc_try_unblocking` e `sceUserServiceInitialize(nullptr)`
   (o toolchain não define `OrbisUserServiceInitializeParams` nem
