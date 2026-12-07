@@ -19,6 +19,9 @@ PS4.
 - The release tarball's `samples/hello_world` assets (`libc.prx`,
   `libSceFios2.prx`, `right.sprx`, `icon0.png`), which the Makefile copies into
   this project at build time
+- On distributions newer than Ubuntu 20.04, `PkgTool.Core` (a bundled .NET Core
+  3.0 application) also needs the legacy `libssl1.1` runtime. The CI workflow
+  installs it; see `.github/workflows/ps4-hello.yml`.
 
 ## Building
 

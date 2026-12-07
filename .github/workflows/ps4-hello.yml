@@ -26,6 +26,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld
 
+      - name: Install legacy libssl1.1 for PkgTool.Core
+        run: |
+          # PkgTool.Core bundles .NET Core 3.0, which only understands OpenSSL 1.1.
+          curl -fsSL --retry 3 -o /tmp/libssl1.1.deb \
+            "http://old-releases.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1l-1ubuntu1.6_amd64.deb"
+          echo "a72aca75f75827ff86efed92541ce53f9cb63a44ff676ff9671c53acff21b9c3  /tmp/libssl1.1.deb" | sha256sum -c -
+          sudo dpkg -i /tmp/libssl1.1.deb
+
       - name: Download and extract OpenOrbis toolchain
         run: |
           mkdir -p "$RUNNER_TEMP/ps4-toolchain"
