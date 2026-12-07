@@ -181,6 +181,11 @@ desenhe um sprite e o mova pelo controle. Áudio está fora deste ciclo.
   `NATIVE_DIR` e `OO_PS4_TOOLCHAIN`.
 - O checkout fixado traz `tools/tools.n` pré-compilado sem `PS4Platform`; o
   workflow roda `haxe tools.hxml` em `tools/` depois de copiar o backend.
+  O `hmm install` grava as dependências em um repositório local
+  `$RUNNER_TEMP/ps4-deps/.haxelib`, então o workflow exporta `HAXELIB_PATH`
+  para esse diretório e registra `lime` e `hxcpp` como `dev` ali; sem isso o
+  `haxe tools.hxml` não enxerga `hxp` e o `lime build` não enxerga
+  `flixel`/`openfl`.
 - O `ps4.ndll` do host é copiado da release Haxelib 8.3.0 só para a CLI
   carregar no startup; ele não entra no app.
 - Correções nos stubs: `PS4System.cpp` usa `<system/DisplayMode.h>`,

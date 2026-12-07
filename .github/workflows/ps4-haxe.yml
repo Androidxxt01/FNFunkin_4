@@ -122,7 +122,14 @@ jobs:
           cp -r "$GITHUB_WORKSPACE/ps4/lime/stb" project/lib/
           mkdir -p tools/platforms
           cp "$GITHUB_WORKSPACE/ps4/lime/PS4Platform.hx" tools/platforms/
+
+          # hmm installs into a project-local .haxelib repository. Point every
+          # later haxe/haxelib call at it and register the pinned checkouts as
+          # dev libraries there, so lime build sees the same repo.
+          export HAXELIB_PATH="$RUNNER_TEMP/ps4-deps/.haxelib"
+          echo "HAXELIB_PATH=$HAXELIB_PATH" >> "$GITHUB_ENV"
           haxelib dev lime "$RUNNER_TEMP/lime"
+          haxelib dev hxcpp "$RUNNER_TEMP/hxcpp"
 
           # The pinned checkout ships a prebuilt tools.n without the PS4
           # target, so rebuild the CLI from the patched sources.
