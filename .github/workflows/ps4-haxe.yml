@@ -117,7 +117,6 @@ jobs:
           cp "$GITHUB_WORKSPACE/ps4/lime/PS4System.cpp" project/src/backend/ps4/
           cp "$GITHUB_WORKSPACE/ps4/lime/PS4Font.cpp" project/src/backend/ps4/
           cp "$GITHUB_WORKSPACE/ps4/lime/PS4Audio.cpp" project/src/backend/ps4/
-          cp "$GITHUB_WORKSPACE/ps4/lime/PS4UI.cpp" project/src/backend/ps4/
           cp "$GITHUB_WORKSPACE/ps4/lime/PS4ImageFormats.cpp" project/src/graphics/format/
           cp -r "$GITHUB_WORKSPACE/ps4/lime/stb" project/lib/
           mkdir -p tools/platforms

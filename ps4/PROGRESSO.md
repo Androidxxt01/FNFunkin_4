@@ -169,9 +169,8 @@ desenhe um sprite e o mova pelo controle. Áudio está fora deste ciclo.
   - `-Iinclude` trocado por `-I${NATIVE_TOOLKIT_PATH}/../include`, porque
     flags relativas não são rebaseadas para o diretório do grupo;
   - `-I${NATIVE_TOOLKIT_PATH}` na seção `ps4` para `<stb/stb_image.h>`;
-  - `PS4Font.cpp` (stub de FreeType), `PS4Audio.cpp` (stubs dos cinco
-    decoders) e `PS4UI.cpp` (clipboard, file dialog, gamepad, joystick,
-    key code e touch) adicionados à seção `ps4`;
+  - `PS4Font.cpp` (stub de FreeType) e `PS4Audio.cpp` (stubs dos cinco
+    decoders) adicionados à seção `ps4`;
   - `glad/src/gl.c` com `unless="ps4"` e `gles2.c` com `if="... || ps4"`;
   - `OpenGLBindings.cpp` inclui `<orbis/Pigletv2VSH.h>` antes de
     `<EGL/egl.h>` (o `__PIGLET__` define `OrbisPglWindow` em `eglplatform.h`)
@@ -202,13 +201,14 @@ desenhe um sprite e o mova pelo controle. Áudio está fora deste ciclo.
   `ORBIS_KERNEL_PRIO_FIFO_LOWEST`).
 - Teclas do controle remapeadas para setas/Enter/Esc (`37/39/38/40/13/27`),
   para casar com `FlxG.keys.pressed.LEFT` e afins.
-- **Stubs de UI.** `ExternalInterface.cpp` chama as classes SDL mesmo quando
-  os `.cpp` delas não entram no build. `PS4UI.cpp` implementa
-  `Clipboard::{GetText,HasText,SetText}`, `FileDialog::{OpenDirectory,OpenFile,SaveFile}`,
+- **Stubs de UI em `PS4System.cpp`.** `ExternalInterface.cpp` chama as
+  classes SDL mesmo quando os `.cpp` delas não entram no build.
+  `PS4System.cpp` implementa `Clipboard::{GetText,HasText,SetText}`,
+  `FileDialog::{OpenDirectory,OpenFile,SaveFile}`,
   `Gamepad`/`Joystick` (`Connect`, `Disconnect`, `GetInstanceID`, GUID/nome,
-  eixos/botões/hats, rumble e LED), `KeyCode::{FromScanCode,ToScanCode}`
-  (identidade) e `Touch::{GetDevices,GetDeviceName,GetDeviceType}`. Entrada
-  real continua vindo de `PS4Application::pollPad`.
+  eixos/botões/hats, rumble e LED), `KeyCode::{FromScanCode,ToScanCode}` e
+  `Touch::{GetDevices,GetDeviceName,GetDeviceType}`. Entrada real continua
+  vindo de `PS4Application::pollPad`.
 - **Semântica do Build.xml do hxcpp confirmada na fonte.** `<section>` dentro
   de `<files>` não cria grupo novo: todo `<compilerflag>` da seção vale para o
   grupo inteiro, então `-DLIME_OPENGL_GLES2` da seção `ps4` também alcança
