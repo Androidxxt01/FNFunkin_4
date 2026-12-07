@@ -108,6 +108,7 @@ jobs:
           git remote add lime https://github.com/FunkinCrew/lime.git
           git fetch --depth 1 lime 268dacfb2609766e14bef9ea5b669e91501852d2
           git checkout --detach FETCH_HEAD
+          git submodule update --init --recursive
           git apply "$GITHUB_WORKSPACE/ps4/lime/lime-8.3.0.patch"
           mkdir -p project/src/backend/ps4 project/src/graphics/format
           cp "$GITHUB_WORKSPACE/ps4/lime/PS4Application.cpp" project/src/backend/ps4/
@@ -116,6 +117,9 @@ jobs:
           mkdir -p tools/platforms
           cp "$GITHUB_WORKSPACE/ps4/lime/PS4Platform.hx" tools/platforms/
           haxelib dev lime "$RUNNER_TEMP/lime"
+
+      - name: Build Lime host compiler
+        run: haxelib run lime rebuild cpp
 
       - name: Build HaxeFlixel PS4 demo
         working-directory: ps4/flixel
