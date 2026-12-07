@@ -1,0 +1,129 @@
+diff --git a/project/Build.xml b/project/Build.xml
+index d863cb51..0d54890d 100644
+--- a/project/Build.xml
++++ b/project/Build.xml
+@@ -28,7 +28,7 @@
+ 	<set name="LIME_OPENGL" value="1" />
+ 	<set name="LIME_GLAD" value="1" if="LIME_OPENGL" unless="iphone" />
+ 	<set name="LIME_PIXMAN" value="1" />
+-	<set name="LIME_SDL" value="1" />
++	<set name="LIME_SDL" value="1" unless="ps4" />
+ 	<set name="LIME_SDL_IMAGE" value="1" if="LIME_SDL" />
+ 	<set name="LIME_ZLIB" value="1" />
+ 
+@@ -181,6 +181,13 @@
+ 
+ 		</section>
+ 
++		<section if="ps4">
++			<compilerflag value="-DLIME_OPENGL_GLES2" />
++			<compilerflag value="-I${OO_PS4_TOOLCHAIN}/include" />
++			<file name="src/backend/ps4/PS4Application.cpp" />
++			<file name="src/graphics/format/PS4ImageFormats.cpp" />
++		</section>
++
+ 		<section if="LIME_SDL_IMAGE">
+ 
+ 			<compilerflag value="-I${NATIVE_TOOLKIT_PATH}/sdl_image/include" />
+@@ -231,25 +238,26 @@
+ 		<file name="src/math/Rectangle.cpp" />
+ 		<file name="src/math/Vector2.cpp" />
+ 		<file name="src/system/CFFIPointer.cpp" />
+-		<file name="src/system/Clipboard.cpp" />
++		<file name="src/system/Clipboard.cpp" unless="ps4" />
+ 		<file name="src/system/DisplayMode.cpp" />
+ 		<file name="src/system/JNI.cpp" if="android" />
+ 		<file name="src/system/Locale.cpp" unless="apple" />
+ 		<file name="src/system/Locale.mm" if="apple" />
+-		<file name="src/system/Mutex.cpp" />
+-		<file name="src/system/System.cpp" />
++		<file name="src/system/Mutex.cpp" unless="ps4" />
++		<file name="src/system/System.cpp" unless="ps4" />
++		<file name="src/backend/ps4/PS4System.cpp" if="ps4" />
+ 		<file name="src/system/ValuePointer.cpp" />
+-		<file name="src/ui/Cursor.cpp" />
+-		<file name="src/ui/FileDialog.cpp" />
+-		<file name="src/ui/Gamepad.cpp" />
++		<file name="src/ui/Cursor.cpp" unless="ps4" />
++		<file name="src/ui/FileDialog.cpp" unless="ps4" />
++		<file name="src/ui/Gamepad.cpp" unless="ps4" />
+ 		<file name="src/ui/Haptic.mm" if="iphone" />
+-		<file name="src/ui/Joystick.cpp" />
+-		<file name="src/ui/KeyCode.cpp" />
+-		<file name="src/ui/Touch.cpp" />
++		<file name="src/ui/Joystick.cpp" unless="ps4" />
++		<file name="src/ui/KeyCode.cpp" unless="ps4" />
++		<file name="src/ui/Touch.cpp" unless="ps4" />
+ 		<file name="src/ui/Gesture.mm" if="mac" />
+ 		<file name="src/utils/ArrayBufferView.cpp" />
+ 		<file name="src/utils/Bytes.cpp" />
+-		<file name="src/utils/File.cpp" />
++		<file name="src/utils/File.cpp" unless="ps4" />
+ 
+ 	</files>
+ 
+diff --git a/project/src/bindings/opengl/OpenGLBindings.cpp b/project/src/bindings/opengl/OpenGLBindings.cpp
+index 40a6bf67..8413c73b 100644
+--- a/project/src/bindings/opengl/OpenGLBindings.cpp
++++ b/project/src/bindings/opengl/OpenGLBindings.cpp
+@@ -2,7 +2,11 @@
+ 
+ #include <hx/CFFIPrime.h>
+ #include <map>
++#ifndef PS4
+ #include <SDL3/SDL.h>
++#else
++#include <EGL/egl.h>
++#endif
+ #include <string>
+ #include <system/CFFIPointer.h>
+ #include <system/Mutex.h>
+@@ -2115,8 +2119,12 @@ namespace lime
+ #if defined(LIME_GLAD)
+ 
+ #ifdef LIME_OPENGL_GLES2
++#ifdef PS4
++			gladLoadGLES2((GLADloadfunc)eglGetProcAddress);
++#else
+ 			gladLoadGLES2((GLADloadfunc)SDL_GL_GetProcAddress);
+ #endif
++#endif
+ 
+ #ifdef LIME_OPENGL_GL
+ 			gladLoadGL((GLADloadfunc)SDL_GL_GetProcAddress);
+diff --git a/src/lime/tools/Platform.hx b/src/lime/tools/Platform.hx
+index 1838ba0e..75fb5df3 100644
+--- a/src/lime/tools/Platform.hx
++++ b/src/lime/tools/Platform.hx
+@@ -7,6 +7,7 @@ enum abstract Platform(String) from hxp.HostPlatform
+ 	var IOS = "ios";
+ 	var LINUX = "linux";
+ 	var MAC = "mac";
++	var PS4 = "ps4";
+ 	var WINDOWS = "windows";
+ 	var CUSTOM = null;
+ 
+diff --git a/tools/CommandLineTools.hx b/tools/CommandLineTools.hx
+index 8d166ba3..a7bb99a7 100644
+--- a/tools/CommandLineTools.hx
++++ b/tools/CommandLineTools.hx
+@@ -18,8 +18,8 @@ import lime.tools.Dependency;
+ import lime.tools.HXProject;
+ import lime.tools.Keystore;
+ import lime.tools.MetaData;
+-import lime.tools.Platform;
+ import lime.tools.PlatformTarget;
++import lime.tools.Platform;
+ import lime.tools.ProjectXMLParser;
+ import lime.tools.WindowData;
+ 
+@@ -562,6 +562,9 @@ class CommandLineTools
+ 				case LINUX:
+ 					platform = new LinuxPlatform(command, project, targetFlags);
+ 
++				case PS4:
++					platform = new PS4Platform(command, project, targetFlags);
++
+ 				case HTML5:
+ 					platform = new HTML5Platform(command, project, targetFlags);
+ 

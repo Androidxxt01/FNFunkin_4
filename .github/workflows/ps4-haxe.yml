@@ -19,6 +19,7 @@ jobs:
       NEKO_VERSION: 2.4.1
       # hxcpp commit pinned in hmm.json.
       HXCPP_COMMIT: 0376e9b19af9a4d91f9d9afc131a358467856a10
+      PS4_WORKSPACE: ${{ github.workspace }}
       # PkgTool.Core is a self-contained .NET tool and does not need ICU.
       DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1"
     steps:
@@ -71,6 +72,12 @@ jobs:
           echo "$NEKO_DIR" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$NEKO_DIR:$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
 
+      - name: Install hmm dependencies from hmm.json
+        run: |
+          haxelib setup "$RUNNER_TEMP/haxelib"
+          haxelib git hmm https://github.com/FunkinCrew/hmm funkin-patches
+          haxelib run hmm install -q
+
       - name: Configure haxelib and fetch pinned hxcpp
         run: |
           haxelib setup "$RUNNER_TEMP/haxelib"
@@ -91,9 +98,29 @@ jobs:
           haxelib dev hxcpp "$RUNNER_TEMP/hxcpp"
           haxelib list
 
-      - name: Build Haxe PS4 demo
+      - name: Prepare pinned Lime PS4 backend
+        run: |
+          git init "$RUNNER_TEMP/lime"
+          cd "$RUNNER_TEMP/lime"
+          git remote add lime https://github.com/FunkinCrew/lime.git
+          git fetch --depth 1 lime 268dacfb2609766e14bef9ea5b669e91501852d2
+          git checkout --detach FETCH_HEAD
+          git apply "$GITHUB_WORKSPACE/ps4/lime/lime-8.3.0.patch"
+          mkdir -p project/src/backend/ps4 project/src/graphics/format
+          cp "$GITHUB_WORKSPACE/ps4/lime/PS4Application.cpp" project/src/backend/ps4/
+          cp "$GITHUB_WORKSPACE/ps4/lime/PS4System.cpp" project/src/backend/ps4/
+          cp "$GITHUB_WORKSPACE/ps4/lime/PS4ImageFormats.cpp" project/src/graphics/format/
+          mkdir -p tools/platforms
+          cp "$GITHUB_WORKSPACE/ps4/lime/PS4Platform.hx" tools/platforms/
+          haxelib dev lime "$RUNNER_TEMP/lime"
+
+      - name: Build HaxeFlixel PS4 demo
+        working-directory: ps4/flixel
+        run: haxelib run lime build ps4 -verbose
+
+      - name: Package HaxeFlixel PS4 demo
         working-directory: ps4/haxe
-        run: make -j"$(nproc)" all
+        run: make -j"$(nproc)" all LIME_ELF="$GITHUB_WORKSPACE/ps4/flixel/build/ps4/obj/ApplicationMain"
 
       - name: Upload PKG artifact
         uses: actions/upload-artifact@v4

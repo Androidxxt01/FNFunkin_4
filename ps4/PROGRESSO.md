@@ -98,15 +98,20 @@ A validação no console já confirmou que Haxe, vídeo e controle funcionam no
 demo hxcpp. A meta agora é substituir o demo mínimo por um app HaxeFlixel que
 desenhe um sprite e o mova pelo controle. Áudio está fora deste ciclo.
 
-- Removido `HXCPP_SINGLE_THREADED_APP`; o próximo build inclui um smoke test
+- Removido `HXCPP_SINGLE_THREADED_APP`; o demo mínimo inclui um smoke test
   com `sys.thread.Thread` e `sys.thread.Lock` para exercitar pthread/GC real.
+- O smoke test passou no CI em `47842262747`: compilou, empacotou e publicou
+  o PKG com a definição single-thread removida.
 - O crash anterior veio de declarar atributos pthread musl como estruturas de
   32 bits, enquanto o ABI PS4 usa atributos opacos pointer-sized. O cabeçalho
   `native/openorbis_pthread_abi.h` corrige os tipos antes de incluir
   `pthread.h`.
-- Rascunho em andamento de backend Lime 8.3.0 em `ps4/lime`: EGL/Piglet,
-  janela, eventos de controle, diretórios e I/O básico. O código ainda precisa
-  ser integrado ao fluxo de build de Lime e compilado no CI.
+- Backend Lime 8.3.0 em `ps4/lime`: EGL/Piglet, janela, eventos de controle,
+  diretórios e I/O básico. O workflow aplica o patch sobre o commit Lime de
+  `hmm.json`, instala as dependências HMM e compila o demo `ps4/flixel`. A
+  primeira execução ainda precisa validar o build nativo e o empacotamento.
+- Demo `ps4/flixel`: `FlxGame` desenha fundo azul e sprite branco, movido pelas
+  setas do controle. O áudio continua desabilitado/fora do escopo.
 - Piglet carrega `libScePigletv2VSH.sprx` e
   `libScePrecompiledShaders.sprx` do sandbox `/common/lib`; a lista e as
   dependências transitivas ainda precisam ser confirmadas contra o console.

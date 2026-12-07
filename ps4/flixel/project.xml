@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<project>
+	<meta title="FNF PS4 Flixel" package="com.funkin.ps4" version="1.0.0" company="Funkin" />
+	<app main="Main" path="build" file="FNF-PS4" />
+	<window width="1920" height="1080" fps="60" hardware="true" vsync="true" />
+	<source path="src" />
+	<haxelib name="flixel" />
+	<define name="openfl" />
+</project>
