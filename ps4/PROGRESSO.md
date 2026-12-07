@@ -2,8 +2,8 @@
 
 ## Objetivo atual
 
-Compilar **Haxe de verdade** (não C++ simulando Haxe) para PS4 usando o
-`hxcpp` exato fixado em `hmm.json` e o toolchain OpenOrbis, gerando um PKG que:
+Compilar Haxe para PS4 com HaxeFlixel, Lime, OpenFL e Flixel fixados em
+`hmm.json`, usando o toolchain OpenOrbis, gerando um PKG que:
 
 1. desenha fundo azul + quadrado em movimento;
 2. muda a cor do quadrado ao apertar **X**;
@@ -91,6 +91,25 @@ Compilar **Haxe de verdade** (não C++ simulando Haxe) para PS4 usando o
     tinha 35 e o `PkgTool.Core` abortava com
     `Content ID must be 36 characters long`. Corrigido para
     `IV0000-FNFN00002_00-HAXEPS4000000000`.
+
+## Mudança de direção: HaxeFlixel e backend Lime
+
+A validação no console já confirmou que Haxe, vídeo e controle funcionam no
+demo hxcpp. A meta agora é substituir o demo mínimo por um app HaxeFlixel que
+desenhe um sprite e o mova pelo controle. Áudio está fora deste ciclo.
+
+- Removido `HXCPP_SINGLE_THREADED_APP`; o próximo build inclui um smoke test
+  com `sys.thread.Thread` e `sys.thread.Lock` para exercitar pthread/GC real.
+- O crash anterior veio de declarar atributos pthread musl como estruturas de
+  32 bits, enquanto o ABI PS4 usa atributos opacos pointer-sized. O cabeçalho
+  `native/openorbis_pthread_abi.h` corrige os tipos antes de incluir
+  `pthread.h`.
+- Rascunho em andamento de backend Lime 8.3.0 em `ps4/lime`: EGL/Piglet,
+  janela, eventos de controle, diretórios e I/O básico. O código ainda precisa
+  ser integrado ao fluxo de build de Lime e compilado no CI.
+- Piglet carrega `libScePigletv2VSH.sprx` e
+  `libScePrecompiledShaders.sprx` do sandbox `/common/lib`; a lista e as
+  dependências transitivas ainda precisam ser confirmadas contra o console.
 
 ## Próximo passo (requer console)
 

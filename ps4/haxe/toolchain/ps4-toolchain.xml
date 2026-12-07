@@ -23,6 +23,7 @@
   <flag value="-D_POSIX_C_SOURCE=200809L" />
   <flag value="-D_GNU_SOURCE" />
   <flag value="-I${NATIVE_DIR}" if="NATIVE_DIR" />
+  <flag value="-include${NATIVE_DIR}/openorbis_pthread_abi.h" if="NATIVE_DIR" />
   <flag value="-isysroot" />
   <flag value="${OO_PS4_TOOLCHAIN}" />
   <flag value="-isystem" />

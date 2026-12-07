@@ -41,6 +41,14 @@ class Main {
   static function main():Void {
     log("=== FNF PS4 Haxe demo boot ===");
 
+    // Exercise hxcpp's real PS4 thread attach/GC path before using the APIs.
+    var threadDone = new sys.thread.Lock();
+    sys.thread.Thread.create(function() {
+      threadDone.release();
+    });
+    threadDone.wait();
+    log("pthread smoke test ok");
+
     if (!Ps4.init()) {
       log("ps4_init failed");
       return;
