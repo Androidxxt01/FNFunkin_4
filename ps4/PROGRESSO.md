@@ -35,6 +35,36 @@ Compilar **Haxe de verdade** (não C++ simulando Haxe) para PS4 usando o
     `IV0000-FNFN00002_00-HAXEPS4000000000.pkg` (6.4 MiB, magic `7f 43 4e 54`,
     Content ID correto com 36 caracteres) e publicou o artefato `ps4-haxe`.
 
+## Crash de inicialização (run 47795278266)
+
+- O ELF `out/Main` é `ET_DYN`, com o primeiro segmento `LOAD` em VMA `0`.
+  Como o eboot foi carregado em `0x400000`, resolvi os PCs subtraindo `0x400000`.
+- Símbolos do backtrace original: `LocalAllocator::AttachThread` (`0x8840a`),
+  `LocalAllocator` (`0x87f04`), `hx::InitAlloc` (`0x86783`),
+  `hx::SetTopOfStack` (`0x86875`), `main` (`0x16732`) e
+  `__libc_start_main` (`0x10c661`).
+- O PC `0x8840a` é o retorno da chamada a `pthread_mutex_lock` em
+  `LocalAllocator::AttachThread`, durante `mReadyForCollect.Set()`
+  (`hxcpp/src/hx/gc/Immix.cpp:5844`). O fluxo é
+  `HxSemaphore::Set()` → `HxMutex::Lock()` → `pthread_mutex_lock()`. A falha
+  acontece na implementação de mutex da libkernel, ao acessar estado nulo do
+  mutex; hxcpp usa essa sincronização de GC por padrão mesmo neste demo, que
+  não cria threads. O caminho POSIX de `HxMutex` também não interrompe o fluxo
+  quando `pthread_mutex_init` falha (`mValid` é guardado, mas `Lock()` não o
+  consulta), deixando essa chamada vulnerável a um mutex não inicializado.
+- Correção: definir `HXCPP_SINGLE_THREADED_APP` para este app. Isso desativa a
+  barreira/semaforização de GC entre threads na criação do alocador, sem pular
+  a inicialização do GC nem mascarar o acesso inválido. O demo executa seu
+  Haxe e I/O de forma síncrona e não cria threads.
+- `-debug` agora mantém DWARF no artifact. O primeiro build de diagnóstico
+  (`47832860020`) confirmou as linhas e o call site; o build corrigido
+  (`47833735688`) passou e publicou ELF com `.debug_info`, `.debug_line` e
+  `.symtab` no artifact `ps4-haxe`.
+- O endereço dos PCs muda entre builds: no ELF corrigido, os símbolos de
+  `AttachThread`, `LocalAllocator`, `InitAlloc`, `SetTopOfStack` e `main` ficam
+  em `0xbcd80`, `0xbc6a0`, `0xb9a90`, `0xb9c80` e `0x22f10`, respectivamente.
+  Esses são os endereços do ELF (VMA); não são PCs de um novo crash.
+
 ## O que falhou / precisou de correção
 
 1. **Commit do hxcpp não vem no clone padrão.** É preciso
@@ -66,7 +96,7 @@ Compilar **Haxe de verdade** (não C++ simulando Haxe) para PS4 usando o
 
 O build e o empacotamento estão concluídos. Falta validar no PS4:
 
-1. Baixar o artefato `ps4-haxe` da run `47794609783` (ou da última run verde).
+1. Baixar o artefato `ps4-haxe` da run `47833735688`.
 2. Instalar `IV0000-FNFN00002_00-HAXEPS4000000000.pkg` no console.
 3. Abrir o app e conferir:
    - fundo azul (`0, 0, 160`);
