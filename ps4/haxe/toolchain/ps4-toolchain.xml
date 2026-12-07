@@ -1,0 +1,66 @@
+<xml>
+
+<!-- PlayStation 4 toolchain for hxcpp (OpenOrbis / LLVM) -->
+
+<set name="NO_PRECOMPILED_HEADERS" value="1" />
+<set name="nostrip" value="1" />
+<set name="BINDIR" value="PS4" />
+<set name="noM32" value="1" />
+
+<include name="toolchain/gcc-toolchain.xml" />
+
+<compiler id="ps4" exe="clang++">
+  <flag value="--target=x86_64-pc-freebsd12-elf" />
+  <flag value="-fPIC" />
+  <flag value="-funwind-tables" />
+  <flag value="-c" />
+  <flag value="-fvisibility=hidden" />
+  <flag value="-O2" unless="debug" />
+  <flag value="-g" if="debug" />
+  <flag value="-Wno-overflow" />
+  <flag value="-DHX_LINUX" />
+  <flag value="-DNEKO_LINUX" />
+  <flag value="-D_POSIX_C_SOURCE=200809L" />
+  <flag value="-D_GNU_SOURCE" />
+  <flag value="-I${NATIVE_DIR}" if="NATIVE_DIR" />
+  <flag value="-isysroot" />
+  <flag value="${OO_PS4_TOOLCHAIN}" />
+  <flag value="-isystem" />
+  <flag value="${OO_PS4_TOOLCHAIN}/include" />
+  <flag value="-isystem" />
+  <flag value="${OO_PS4_TOOLCHAIN}/include/c++/v1" />
+  <cppflag value="-frtti" />
+  <cppflag value="-Wno-invalid-offsetof" />
+  <include name="toolchain/common-defines.xml" />
+  <flag value="-I${HXCPP}/include" />
+  <objdir value="obj/ps4${OBJEXT}/" />
+  <outflag value="-o" />
+  <ext value=".o" />
+</compiler>
+
+<linker id="exe" exe="ld.lld">
+  <fromfile value="" />
+  <flag value="-m" />
+  <flag value="elf_x86_64" />
+  <flag value="-pie" />
+  <flag value="--script" />
+  <flag value="${OO_PS4_TOOLCHAIN}/link.x" />
+  <flag value="--eh-frame-hdr" />
+  <flag value="-L${OO_PS4_TOOLCHAIN}/lib" />
+  <lib name="-lc" />
+  <lib name="-lkernel" />
+  <lib name="-lc++" />
+  <lib name="-lc++abi" />
+  <lib name="-lm" />
+  <lib name="-lpthread" />
+  <lib name="-ldl" />
+  <lib name="-lSceVideoOut" />
+  <lib name="-lScePad" />
+  <lib name="-lSceUserService" />
+  <lib name="-lSceNet" />
+  <lib name="${OO_PS4_TOOLCHAIN}/lib/crt1.o" />
+  <ext value="" />
+  <outflag value="-o " />
+</linker>
+
+</xml>

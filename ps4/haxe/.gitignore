@@ -1,0 +1,6 @@
+out/
+*.pkg
+pkg.gp4
+eboot.bin
+sce_sys/
+sce_module/
