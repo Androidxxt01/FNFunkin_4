@@ -24,6 +24,8 @@ PS4.
 
 ```sh
 export OO_PS4_TOOLCHAIN=/path/to/OpenOrbis/PS4Toolchain
+# Needed on minimal systems without libicu:
+export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 cd ps4/hello
 make
 ```
