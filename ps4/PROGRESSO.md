@@ -35,6 +35,21 @@ Compilar Haxe para PS4 com HaxeFlixel, Lime, OpenFL e Flixel fixados em
     `IV0000-FNFN00002_00-HAXEPS4000000000.pkg` (6.4 MiB, magic `7f 43 4e 54`,
     Content ID correto com 36 caracteres) e publicou o artefato `ps4-haxe`.
 
+## Estado do CI em 2026-12-07 (branch `ps4-port`)
+
+- Run `47845441703` (commit `a0aa62a`): o passo **Build Lime host
+  compiler** falhou em `wayland-scanner: not found`. O workflow passou a
+  instalar `libwayland-bin`, `libwayland-dev`, `wayland-protocols` e as
+  dependências de X11/GL/áudio antes do build.
+- Run `47846585313` (commit `0766a80`): o mesmo passo iniciou o build nativo
+  do Lime para o host e ficou mais de 1h40 sem concluir; foi cancelado.
+  `haxelib run lime rebuild cpp` compila SDL/EGL/áudio do host e não é
+  necessário para gerar o alvo PS4.
+- O CLI do Lime carrega `lime.ndll` na inicialização (mesmo para
+  `lime build ps4`). A correção é copiar o `lime.ndll` Linux64 da release
+  Haxelib `8.3.0` para o checkout fixado em `hmm.json`, em vez de compilar o
+  runtime nativo do host. O workflow está sendo ajustado nesse sentido.
+
 ## Crash de inicialização (run 47795278266)
 
 - O ELF `out/Main` é `ET_DYN`, com o primeiro segmento `LOAD` em VMA `0`.
@@ -111,31 +126,40 @@ desenhe um sprite e o mova pelo controle. Áudio está fora deste ciclo.
   `hmm.json`, instala as dependências HMM (omitindo apenas hxcpp, já preparado
   pelo passo que busca o SHA fixado não anunciado pelo remoto) e compila o demo
   `ps4/flixel`. O install de dependências passou; a execução parou porque o
-  checkout Git não inclui `lime.ndll`, exigido pela CLI Lime no host. A
-  compilação do Lime host então pediu `wayland-scanner`; o workflow instala os
-  pacotes de desenvolvimento Linux/Wayland/áudio requeridos antes do rebuild.
+  checkout Git não inclui `lime.ndll`, exigido pela CLI Lime no host. Em vez de
+  compilar o runtime nativo do host, o workflow passa a copiar o `lime.ndll`
+  Linux64 da release Haxelib 8.3.0 para `ndll/Linux64` do checkout.
 - Demo `ps4/flixel`: `FlxGame` desenha fundo azul e sprite branco, movido pelas
   setas do controle. O áudio continua desabilitado/fora do escopo.
-- Piglet carrega `libScePigletv2VSH.sprx` e
-  `libScePrecompiledShaders.sprx` do sandbox `/common/lib`; a lista e as
-  dependências transitivas ainda precisam ser confirmadas contra o console.
+- **Módulos e libs do Piglet.** O backend inclui `<orbis/Pigletv2VSH.h>`
+  (o nome correto no toolchain; `PigletVSH.h` não existe). Em runtime, o app
+  carrega do sandbox, em `/<sandbox>/common/lib/`:
+  `libScePigletv2VSH.sprx` e `libScePrecompiledShaders.sprx`, via
+  `sceKernelLoadStartModule`. O sample `samples/piglet` do OpenOrbis linka:
+  `-lSceShellCoreUtil -lSceSysmodule -lSceSystemService -lScePigletv2VSH`
+  `-lScePrecompiledShaders -lSceRtc` (além de `-lc -lkernel -lc++`). EGL/GLES2
+  vêm dessas libs do Piglet; o app também usa `SceVideoOut`, `ScePad`,
+  `SceUserService` e `SceNet`. O system service é carregado com
+  `sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SYSTEM_SERVICE)`.
+  As dependências transitivas dos sprx ainda precisam ser confirmadas no
+  console.
 
-## Próximo passo (requer console)
+## Próximos passos
 
-O build e o empacotamento estão concluídos. Falta validar no PS4:
-
-1. Baixar o artefato `ps4-haxe` da run `47833735688`.
-2. Instalar `IV0000-FNFN00002_00-HAXEPS4000000000.pkg` no console.
-3. Abrir o app e conferir:
-   - fundo azul (`0, 0, 160`);
-   - quadrado branco andando da esquerda para a direita;
-   - **X** alterna o quadrado entre branco e laranja;
+1. **CI:** substituir o build nativo do Lime host pela cópia do `lime.ndll`
+   8.3.0 Linux64; rodar `haxelib run lime build ps4 -verbose` e corrigir os
+   erros de compilação do backend PS4 (includes do Piglet, libs de link,
+   seções `ps4` do `project/Build.xml`).
+2. **Console:** com o PKG `ps4-haxe` gerado, instalar
+   `IV0000-FNFN00002_00-HAXEPS4000000000.pkg` e conferir:
+   - fundo azul (`0, 0, 160`) e sprite branco;
+   - setas do controle movem o sprite;
    - **Options** encerra o app;
-   - `/data/funkin/log.txt` existe e contém as linhas
-     `=== FNF PS4 Haxe demo boot ===`, `ps4_init ok` e os eventos de X/exit.
+   - log em `/data/funkin/log.txt` (o backend Lime ainda precisa gravar o
+     mesmo arquivo do demo mínimo).
 
-Se algum item falhar, a próxima ação é coletar `log.txt` e/ou o output do
-console e ajustar `native/ps4_native.cpp`.
+Se algum item falhar, coletar o log e/ou o output do console e ajustar
+`ps4/lime/PS4Application.cpp` ou `ps4/haxe/native/ps4_native.cpp`.
 
 ## Observações
 
