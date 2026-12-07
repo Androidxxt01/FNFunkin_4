@@ -1,0 +1,13 @@
+# Build outputs
+/*.pkg
+/pkg.gp4
+/eboot.bin
+
+# Copied from the toolchain's hello_world sample at build time
+/sce_module/
+/sce_sys/about/right.sprx
+/sce_sys/icon0.png
+/sce_sys/param.sfo
+
+# Intermediate objects
+/hello_world/x64/
