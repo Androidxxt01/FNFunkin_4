@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Log every compiler invocation with start/end times, then run the real clang++.
+# Used by CI to find which translation unit stalls the PS4 build.
+{
+	printf '%s START' "$(date -u +%H:%M:%S)"
+	printf ' %q' "$@"
+	printf '\n'
+} >> "${PS4_SHIM_LOG:?PS4_SHIM_LOG is not set}"
+"${PS4_REAL_CLANG:?PS4_REAL_CLANG is not set}" "$@"
+status=$?
+printf '%s END %d %s\n' "$(date -u +%H:%M:%S)" "$status" "$*" >> "$PS4_SHIM_LOG"
+exit "$status"

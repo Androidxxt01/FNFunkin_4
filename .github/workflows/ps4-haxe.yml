@@ -12,7 +12,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
       OO_TOOLCHAIN_VERSION: v0.5.4
       OO_TOOLCHAIN_ASSET: toolchain-llvm-18.tar.gz
@@ -152,9 +152,45 @@ jobs:
           cp "$LIME_NDLL" "$RUNNER_TEMP/lime/ndll/Linux64/"
           ls -la "$RUNNER_TEMP/lime/ndll/Linux64"
 
+      - name: Cache hxcpp objects
+        uses: actions/cache@v4
+        with:
+          path: ps4/flixel/build/ps4/obj
+          key: ps4-obj-${{ hashFiles('hmm.json', 'ps4/**') }}
+          restore-keys: |
+            ps4-obj-
+
       - name: Build HaxeFlixel PS4 demo
         working-directory: ps4/flixel
-        run: haxelib run lime build ps4 -verbose -nocffi
+        run: |
+          # hxcpp prints the compile command for every threaded file, but runs
+          # the final linker silently under -verbose. Install the repo shims so
+          # the step log records exact start/end times and argv for both.
+          shim="$RUNNER_TEMP/ps4-shims"
+          mkdir -p "$shim"
+          cp "$GITHUB_WORKSPACE/ps4/haxe/native/shim/clang++" "$shim/clang++"
+          cp "$GITHUB_WORKSPACE/ps4/haxe/native/shim/ld.lld" "$shim/ld.lld"
+          chmod +x "$shim/clang++" "$shim/ld.lld"
+
+          export PS4_SHIM_LOG="$RUNNER_TEMP/ps4-shim.log"
+          export PS4_REAL_CLANG="$(command -v clang++)"
+          export PS4_REAL_LD="$(command -v ld.lld)"
+          test -x "$PS4_REAL_CLANG"
+          test -x "$PS4_REAL_LD"
+          : > "$PS4_SHIM_LOG"
+
+          echo "$shim" >> "$GITHUB_PATH"
+          export PATH="$shim:$PATH"
+
+          # Keep the step below the job timeout so the shim log is always
+          # printed, even when the native build is the thing that stalls.
+          status=0
+          timeout --signal=INT 200m haxelib run lime build ps4 -verbose -nocffi || status=$?
+          echo "::group::ps4 build timings (tail)"
+          grep -E "LD-START|LD-END|END [^0]| START .*(ExternalInterface|ImageDataUtil|PS4Application|DisplayMode|Bytes)" "$PS4_SHIM_LOG" | tail -n 60 || true
+          tail -n 20 "$PS4_SHIM_LOG" || true
+          echo "::endgroup::"
+          exit "$status"
 
       - name: Package HaxeFlixel PS4 demo
         working-directory: ps4/haxe

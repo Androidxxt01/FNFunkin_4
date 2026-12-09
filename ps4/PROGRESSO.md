@@ -244,13 +244,23 @@ desenhe um sprite e o mova pelo controle. Áudio está fora deste ciclo.
 
 ## Próximos passos
 
-1. **CI:** o primeiro build real chegou ao `haxe release.hxml` e parou no
-   conflito do `-DPS4`. Com o projeto/haxedefs corrigidos, o próximo run
-   deve entrar no toolchain `ps4` (clang++/`ld.lld`) e compilar só a seção
-   `ps4` do Lime. Os pontos mais prováveis agora são headers do
-   `project/src` que assumem SDL, símbolos C++ que o toolchain da PS4 não
-   tem e a ordem de init estático dos prims.
-2. **Console:** com o PKG `ps4-haxe` gerado, instalar
+1. **CI:** o toolchain `ps4` finalmente foi usado no run `47921583393`
+   (`Using target toolchain: ps4`, clang++, `obj/ps464`). O build compilou
+   os ~1215 objetos e parou em um único erro real:
+   `PS4Application.cpp` inclui `<bindings/opengl/OpenGLBindings.h>`, que
+   mora em `project/src`, não em `project/include`. A seção `ps4` do
+   `Build.xml` agora adiciona `-I${NATIVE_TOOLKIT_PATH}/../src`.
+2. **Se o build voltar a estourar o tempo:** o que se sabe é que a
+   compilação terminou por volta dos 15 min e o job passou ~97 min sem
+   imprimir nada até o cancelamento. O `-verbose` do Lime esconde o
+   comando do linker (`runProcess` só imprime fora do verbose), então o CI
+   agora instala shims de `clang++`/`ld.lld` que registram início/fim de
+   cada processo em `$RUNNER_TEMP/ps4-shim.log`, roda o build dentro de
+   `timeout 200m` e imprime o log no fim. Objetos são cacheados
+   (`actions/cache` em `ps4/flixel/build/ps4/obj`) para as próximas
+   iterações só recompilarem o que mudou. `-O1` no lugar de `-O2` corta o
+   tempo de compilação sem afetar o demo.
+3. **Console:** com o PKG `ps4-haxe` gerado, instalar
    `IV0000-FNFN00002_00-HAXEPS4000000000.pkg` e conferir:
    - fundo azul (`0, 0, 160`) e sprite branco;
    - setas do controle movem o sprite;

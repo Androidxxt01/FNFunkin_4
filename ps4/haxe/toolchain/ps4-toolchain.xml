@@ -15,7 +15,7 @@
   <flag value="-funwind-tables" />
   <flag value="-c" />
   <flag value="-fvisibility=hidden" />
-  <flag value="-O2" unless="debug" />
+  <flag value="-O1" unless="debug" />
   <flag value="-g" if="debug" />
   <flag value="-Wno-overflow" />
   <flag value="-DHX_LINUX" />

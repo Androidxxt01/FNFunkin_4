@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Log the linker invocation with start/end times, then run the real ld.lld.
+# Used by CI; hxcpp does not print the link command when built with -verbose.
+{
+	printf '%s LD-START' "$(date -u +%H:%M:%S)"
+	printf ' %q' "$@"
+	printf '\n'
+} >> "${PS4_SHIM_LOG:?PS4_SHIM_LOG is not set}"
+"${PS4_REAL_LD:?PS4_REAL_LD is not set}" "$@"
+status=$?
+printf '%s LD-END %d\n' "$(date -u +%H:%M:%S)" "$status" >> "$PS4_SHIM_LOG"
+exit "$status"
