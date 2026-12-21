@@ -13,9 +13,10 @@
 //     "Out of memory" and eglGetDisplay returns EGL_NO_DISPLAY. Try a list of
 //     smaller splits and keep the first one that comes up;
 //   - every step is logged through sceKernelDebugOutText;
-//   - any failure is fatal: log, flush and _exit(1). Never hand OpenFL a
-//     window without a current GL context: its shader compilation then runs
-//     with no context and the process dies with SIGSYS.
+//   - any failure is fatal: log, flush and leave through
+//     sceSystemServiceLoadExec("exit") (never _exit, see ps4ExitCleanly).
+//     Never hand OpenFL a window without a current GL context: its shader
+//     compilation then runs with no context and the process dies with SIGSYS.
 #include <app/Application.h>
 #include <events/ApplicationEvent.h>
 #include <events/KeyEvent.h>
@@ -72,11 +73,32 @@ static void ps4Log(const char *fmt, ...) {
   fflush(stderr);
 }
 
+// Clean shutdown on retail. libkernel_sys's `_exit` stub ends in syscall 0
+// (nosys on PS4), so any exit() / _Exit() / return from main() dies with
+// SIGSYS and shows up as CE-34878-0. Hand the shutdown to the shell instead;
+// it closes the app asynchronously and never returns here.
+[[noreturn]] static void ps4ExitCleanly(int status) {
+  static bool exiting = false;
+  if (exiting) {
+    // Re-entered from within the teardown path: park instead of trapping.
+    for (;;) sceKernelUsleep(1000000u);
+  }
+  exiting = true;
+  ps4Log("[lime-ps4] exit(%d): sceSystemServiceLoadExec(\"exit\")\n", status);
+  fflush(nullptr);
+  int32_t rc = sceSystemServiceLoadExec("exit", nullptr);
+  // It should not return. If it does, the process still must not reach
+  // libkernel_sys's _exit stub, so stay parked until the shell reaps us.
+  ps4Log("[lime-ps4] sceSystemServiceLoadExec returned 0x%08x; parking\n", (uint32_t)rc);
+  fflush(nullptr);
+  for (;;) sceKernelUsleep(1000000u);
+}
+
 [[noreturn]] static void ps4Fatal(const char *msg) {
   sceKernelDebugOutText(0, msg);
   fputs(msg, stderr);
   fflush(nullptr);
-  _exit(1);
+  ps4ExitCleanly(1);
 }
 
 static bool moduleDir(char *out, size_t outSize) {
@@ -458,4 +480,14 @@ Window *MakeWindow(Application *app,int w,int h,int flags,const char*) {
   ps4Log("[lime-ps4] sceSystemServiceHideSplashScreen: 0x%08x\n", (uint32_t)splash);
   return new PS4Window(app,w,h,flags);
 }
+}
+
+// hxcpp's main returns -1 on an uncaught exception (and Lime's Exec returns 0
+// on Options/quit); the C runtime then calls exit() -> _Exit() -> _exit().
+// libc.a leaves `_exit` undefined, so the linker binds it to libkernel_sys,
+// whose retail stub ends in syscall 0. Defining `_exit` in the executable
+// interposes that import for libc.a and the hxcpp runtime alike, routing
+// every exit path through the system service.
+extern "C" _Noreturn void _exit(int status) {
+  lime::ps4ExitCleanly(status);
 }

@@ -528,3 +528,122 @@ existe no firmware atual (caminho 2).
 - `make all` gera o PKG no CI (x86_64).
 - O host local consegue rodar `create-fself`/`create-gp4` via
   `qemu-x86_64`, mas não o `PkgTool.Core`.
+
+## Investigação: Cairo/software no PS4 (ciclo sem implementação grande)
+
+### Cairo no OpenFL/Lime
+
+- OpenFL 9.5.0 traz `CairoRenderer` (BETA, `#if lime_cairo`) com os módulos
+  `Cairo{Bitmap,BitmapData,DisplayObject,DisplayObjectContainer,Graphics,Shape,SimpleButton,TextField,Tilemap}`;
+  `Stage.__createRenderer()` escolhe `CairoRenderer` quando
+  `window.context.type == CAIRO`, e `BitmapData.draw()` sob `lime_cairo` usa
+  `CairoRenderer` em superfície de imagem (CPU, sem GL).
+- Flixel funciona em modo blit: `FlxG.initRenderMethod()` cai em `BLITTING`
+  quando `window.context.type` não é OPENGL/OPENGLES/WEBGL; `FlxCamera` usa
+  `screen`/`buffer` (`BitmapData`) e `drawPixels`/`copyPixels` chamam
+  `buffer.draw(...)` — o parâmetro `shader` é ignorado nesse ramo.
+- Lime 8.3.0 já tem o CFFI (`CairoBindings.cpp`: `lime_cairo_image_surface_create`,
+  `..._create_for_data`, `..._get_data`, `lime_cairo_surface_flush`, etc.) e
+  `include.xml`/`DefineMacro.hx` definem `lime-cairo`/`lime-cffi` no nativo.
+  Falta o backend: `NativeWindow.hx` faz `context.type = gl.type` e nunca cria
+  `context.cairo` (`RenderContext.cairo` fica nulo); `PS4Application.cpp` só tem
+  EGL/Piglet.
+- Cairo/pixman/freetype não existem como libs no toolchain OpenOrbis (só headers
+  de freetype e `MonoCairo.so`); o Lime os compila do fonte (submódulos
+  `project/lib/{cairo,pixman,freetype}` + xmls; o CI já roda
+  `git submodule update --init --recursive`). O patch atual desliga
+  `LIME_CAIRO`/`LIME_PIXMAN`/`LIME_FREETYPE`/`LIME_HARFBUZZ` com `unless="ps4"`.
+  `configs/linux/config.h` só liga FT/pthread/dlsym (sem X11/GL).
+- Texto exige FreeType: `PS4Font.cpp` é stub (`Font::face == nullptr`) e
+  `CairoTextField` usa `cairo_ft_font_face_create_for_ft_face` sobre `Font::face`;
+  é preciso tirar o stub e compilar `src/text/Font.cpp` + freetype/harfbuzz.
+- Apresentação: `ps4/haxe/native/ps4_native.cpp` já tem SceVideoOut funcionando
+  (2 buffers lineares 1920×1080×4 em memória direta, `sceVideoOutSetBufferAttribute`
+  com `0x80000000`, `SubmitFlip` + equeue). Basta copiar o ARGB32 do Cairo
+  (stride 7680; B,G,R,A em little-endian) para o backbuffer atual antes do flip.
+
+### Shaders do V-Slice 0.8.7 e o que se perde sem eles
+
+- Classes `funkin.graphics.shaders.*` usadas fora de script: `HSVShader`
+  (NoteSprite, FreeplayState, DifficultyStars, Hitbox, Options, Controls),
+  `PureColor` (ClearPercentCounter, CapsuleOptionsMenu, Freeplay),
+  `GaussianBlurShader` (CapsuleText, SongItemGroup), `StrokeShader` (Freeplay,
+  StageOffsetSubState), `Grayscale` (SongMenuItem, StageEditorState), `BlueFade`
+  (CharSelect/Freeplay, `ShaderFilter` na câmera), `ScreenWipeShader`
+  (LoadingState, `ShaderFilter`), `AngleMask` (Freeplay), `MosaicEffect`
+  (Nametag), `LeftMaskShader` (ResultState), `InverseDotsShader` (StageEditor),
+  `ColorSwap` (Title), `RuntimeCustomBlendShader` (FunkinCamera), `VFDOverlay`
+  (FunkinPreloader).
+- Shaders de script (`FlxRuntimeShader`/`.hxc` + `assets/preload/shaders/*.frag`):
+  `BuildingEffectShader` (`building.frag`) e os fragmentos `puddle`, `rain`,
+  `wiggle`, `pixel`, `customBlend`, `adjustColor`, `grayscale`, `hsv`, `mosaic`,
+  `gaussianBlur`, `InverseDots`, carregados por `RuntimePostEffectShader`,
+  `RuntimeRainShader`, `WiggleEffectRuntime`, `PuddleShader`, `AdjustColorShader`,
+  `WaveShader`, `TextureSwap`, `SserafimShader`, `OverlayBlend`, `MultiplyShader`,
+  `DropShadowShader` em scripts de stages/personagens (`limoRide`, `philly*`,
+  `mallXmasErect`, `mainStageErect`, `nene-*`, `otis-speaker`, etc.).
+- Filtros OpenFL: `ColorMatrixFilter` (RetroCameraFade), `DropShadowFilter`
+  (CharSelect), `GlowFilter` (CapsuleText/SongItemGroup), `ShaderFilter`.
+- Perda no Cairo: `CairoRenderer`/`CairoDisplayObject` não aplicam `filters` nem
+  `shader` (e `CairoBitmap` mantém `colorTransform`/`blendMode` comentados); o
+  ramo blit do Flixel ignora `shader`. Viram corte seco/no-op: BlueFade,
+  ScreenWipe, blur/glow/outline/mosaic/HSV/ColorSwap/máscaras/inverse-dots,
+  RetroCameraFade, filtros de CharSelect/CapsuleText; efeitos `.frag` de
+  stage/personagem. `FunkinFilterRenderer` (FunkinSprite.filters) usa
+  `FilterRenderer.renderer` (`OpenGLRenderer`) e precisa ser desligado sob Cairo.
+  `flixel-animate` (21 arquivos em `source/`) tem filtros GL próprios — testar.
+  Sobrevivem bitmap/vetor, alpha, matrix, blend modes do Cairo e colorTransform
+  via `BitmapData.draw`.
+
+### Shaders no Piglet retail: caminhos legítimos (fontes)
+
+- OpenOrbis `samples/piglet` (`PigletApplication.cpp`/README): carrega
+  `libScePrecompiledShaders.sprx` e usa `glShaderBinary(1, &id, 0, blob, len)`
+  com a tabela `scePrecompiledShaderEntries` (`texmap/v_2.254.vert`,
+  `texmap/f_2.frag`); não há compilação em runtime.
+- OpenOrbis issue #181 ("Shader compiler"): o compilador GLSL de runtime só
+  existe em devkit; no retail o Piglet só usa shaders pré-compilados, e
+  redistribuir binário da Sony não é aceitável.
+- ioQuake3-PS4 (Mayo1970): `glPigletGetShaderBinarySCE` (via
+  `eglGetProcAddress`) devolve o container nativo do Piglet (magic `71 bc 91 e8`,
+  GLSL embutido + microcódigo) de um shader já compilado; 124 blobs (62
+  programas) são capturados offline e carregados no retail com
+  `glShaderBinary(1, &sh, format, blob, size)` (formato reportado `0x9270`;
+  PacBrew/SDL usa `0`).
+- PacBrew/SDL branch `ps4` (`src/video/ps4/SDL_ps4opengles_shaders.*`): shaders
+  GLES pré-compilados embutidos no binário.
+- Conclusão: não existe compilador GLSL→Piglet aberto; o único caminho retail é
+  capturar blobs offline com Shacc e embarcá-los (opções devkit descartadas pelo
+  dj). Com Cairo/software não precisamos de shader nenhum no Piglet.
+
+### Saída limpa (feito neste ciclo)
+
+- `ps4/lime/PS4Application.cpp`: novo `ps4ExitCleanly(status)` chama
+  `sceSystemServiceLoadExec("exit", nullptr)` (loga e estaciona se retornar);
+  `ps4Fatal` usa ele; e um override `extern "C" _Noreturn void _exit(int)`
+  interpõe o símbolo de `libkernel_sys` para `libc.a`/hxcpp (`exit` → `_Exit` →
+  `_exit`), cobrindo exceção não capturada, quit normal e retorno de `main`.
+  Syntax check PS4 (`clang++ --target=x86_64-pc-freebsd12-elf -fsyntax-only`) OK.
+
+## Plano (~20 linhas): Cairo/software → SceVideoOut
+
+1. Ligar Cairo/pixman/freetype no patch (`project/Build.xml`): tirar `unless="ps4"` de `LIME_CAIRO`/`LIME_PIXMAN`/`LIME_FREETYPE`. (1–2 h)
+2. Apontar configs/headers para o alvo ps4 (`configs/linux` só liga FT/pthread/dlsym, sem X11/GL). (1 h)
+3. Compilar os submódulos C com `clang --target=x86_64-pc-freebsd12-elf`; ajustar pixman SSE2/SSSE3, `HAVE_MMAP`, libm. (2–4 h; risco: C freestanding, +4–6 MB)
+4. Trocar `PS4Font.cpp` pelo `src/text/Font.cpp` real (FreeType; sem HarfBuzz se necessário). (2–4 h; risco: texto quebrado até isto)
+5. Criar `PS4Window` em modo Cairo: abrir SceVideoOut, alocar/registrar 2 buffers 1920×1080×4 em memória direta (copiar `ps4_native.cpp`). (2–3 h)
+6. Criar `CairoImageSurface` ARGB32 1920×1080 (própria + `memcpy` por linha, ou `create_for_data` no backbuffer). (2 h; risco: layout B,G,R,A vs `0x80000000`)
+7. Branch `#if ps4` em `NativeWindow.hx`: `context.type = CAIRO`, `context.cairo = cairo`, `context3D = null`. (2–4 h)
+8. `ContextFlip()` = `cairo_surface_flush` + blit + `sceVideoOutSubmitFlip` + espera do flip event; `ContextMakeCurrent`/`Resize` viram no-op. (2–4 h)
+9. Validar `RenderEvent` → `Stage.__render` no `CairoRenderer` e `HideSplashScreen`; exit segue via `sceSystemServiceLoadExec`. (1–2 h; risco: API Cairo BETA com lacunas)
+10. Desligar sob Cairo: `FunkinFilterRenderer`, `ShaderFilter` de câmera, `FilterRenderer` do flixel-animate, filtros de `FunkinSprite`. (1–2 h)
+11. Confirmar `FlxAnimate` (21 usos em `source/`) em BLITTING; se depender de GL, stub/fallback. (2–4 h; risco: personagens/stages com FlxAnimate)
+12. Subir o FNF real até o menu e uma música; aceitar/documentar a perda dos shaders e filtros listados acima. (2–4 h)
+13. Opcional: recriar BlueFade/ScreenWipe como gradientes Cairo (transições deixam de ser corte seco). (1–2 h)
+14. Perf: medir FPS a 1920×1080; se baixo, cair para 1280×720/960×540 e deixar o VideoOut escalar. (2–4 h; risco grande de <30 fps no Jaguar)
+15. Memória: ~16 MB de buffers diretos + superfície Cairo; confirmar orçamento direto (~768 MiB) com o heap hxcpp. (0,5 h)
+16. Teste no console (dj): boot, gameplay e saída pelo Options → home sem CE-34878-0. (iterações)
+17. Confirmar no klog `[lime-ps4] exit(0): sceSystemServiceLoadExec("exit")` na saída normal e em `ps4Fatal`. (0,5 h)
+18. Se o Cairo performar: manter BLITTING e shaders desligados; efeitos podem voltar depois via CPU (`BitmapData`). (opcional)
+19. Total estimado: 16–30 h + iterações no console; risco principal: performance e cobertura BETA do `CairoRenderer`. (—)
+20. Alternativa descartada por ora: Piglet + blobs pré-compilados (captura offline com Shacc); exige console/ambiente com Shacc.
