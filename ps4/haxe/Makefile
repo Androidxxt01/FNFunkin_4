@@ -4,6 +4,12 @@ VERSION     := 1.00
 TITLE_ID    := FNFN00002
 CONTENT_ID  := IV0000-FNFN00002_00-HAXEPS4000000000
 
+# Program id and system auth info from the OpenOrbis Piglet sample
+# (samples/piglet/Makefile): the value flat_z documented as required to load
+# Piglet with the permissions the compositor expects.
+PAID        := 0x3800000000000035
+AUTHINFO    := "000000000000000000000000001C004000FF000000000080000000000000000000000000000000000000008000400040000000000000008000000000000000080040FFFF000000F000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+
 # Root vars
 TOOLCHAIN   ?= $(OO_PS4_TOOLCHAIN)
 PROJDIR     := out
@@ -43,18 +49,23 @@ pkg.gp4: eboot.bin sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png 
 	$(TOOLCHAIN)/bin/linux/create-gp4 -out $@ --content-id=$(CONTENT_ID) --files "$^"
 
 eboot.bin: $(PROJDIR)/Main
-	$(TOOLCHAIN)/bin/linux/create-fself -in=$(PROJDIR)/Main -out=$(PROJDIR)/Main.oelf --eboot "eboot.bin" --paid 0x3800000000000011
+	$(TOOLCHAIN)/bin/linux/create-fself -in=$(PROJDIR)/Main -out=$(PROJDIR)/Main.oelf --eboot "eboot.bin" --paid $(PAID) --authinfo $(AUTHINFO)
 
+# Entries mirror the OpenOrbis Piglet sample's param.sfo: CATEGORY gde, FORMAT
+# obs and SYSTEM_VER 1020. The package already installs with the hello_world
+# values, but this is the combination the Piglet sample and the working PS4
+# ports ship.
 sce_sys/param.sfo: Makefile
 	@mkdir -p $(@D)
 	$(TOOLCHAIN)/bin/linux/PkgTool.Core sfo_new $@
 	$(TOOLCHAIN)/bin/linux/PkgTool.Core sfo_setentry $@ APP_TYPE --type Integer --maxsize 4 --value 1
 	$(TOOLCHAIN)/bin/linux/PkgTool.Core sfo_setentry $@ APP_VER --type Utf8 --maxsize 8 --value '$(VERSION)'
 	$(TOOLCHAIN)/bin/linux/PkgTool.Core sfo_setentry $@ ATTRIBUTE --type Integer --maxsize 4 --value 0
-	$(TOOLCHAIN)/bin/linux/PkgTool.Core sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value 'gd'
+	$(TOOLCHAIN)/bin/linux/PkgTool.Core sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value 'gde'
+	$(TOOLCHAIN)/bin/linux/PkgTool.Core sfo_setentry $@ FORMAT --type Utf8 --maxsize 4 --value 'obs'
 	$(TOOLCHAIN)/bin/linux/PkgTool.Core sfo_setentry $@ CONTENT_ID --type Utf8 --maxsize 48 --value '$(CONTENT_ID)'
 	$(TOOLCHAIN)/bin/linux/PkgTool.Core sfo_setentry $@ DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0
-	$(TOOLCHAIN)/bin/linux/PkgTool.Core sfo_setentry $@ SYSTEM_VER --type Integer --maxsize 4 --value 0
+	$(TOOLCHAIN)/bin/linux/PkgTool.Core sfo_setentry $@ SYSTEM_VER --type Integer --maxsize 4 --value 1020
 	$(TOOLCHAIN)/bin/linux/PkgTool.Core sfo_setentry $@ TITLE --type Utf8 --maxsize 128 --value '$(TITLE)'
 	$(TOOLCHAIN)/bin/linux/PkgTool.Core sfo_setentry $@ TITLE_ID --type Utf8 --maxsize 12 --value '$(TITLE_ID)'
 	$(TOOLCHAIN)/bin/linux/PkgTool.Core sfo_setentry $@ VERSION --type Utf8 --maxsize 8 --value '$(VERSION)'

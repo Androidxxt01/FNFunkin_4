@@ -337,7 +337,67 @@ desenhe um sprite e o mova pelo controle. Áudio está fora deste ciclo.
    - `eboot.bin` — 20.632.768 bytes;
    - `out/Main` — 25.521.216 bytes, ELF `ET_DYN` x86-64 com DWARF.
    O save gravou `ps4-obj-070344...-50828543988-1`.
-7. **Console:** com o PKG `ps4-haxe` gerado, instalar
+7. **Console (primeiro boot do PKG do run `50830550958`):** o PKG instala e
+   abre, mas o Piglet falha na inicialização:
+   `sceCompositorInit failure SystemShared 0x0fa00000 VideoShared 0x20000000
+   VideoPrivate 0`, `[PIG]C-pglInitializeLibrary:229 Failed to initialize
+   platform layer`, `[PIG]E-eglGetDisplay:684 Out of memory!`,
+   `[lime-ps4] Piglet EGL initialization failed: 3000`. Sem contexto, o OpenFL
+   falha ao compilar o vertex shader e o app morre com SIGSYS.
+   Causa: o pacote OpenOrbis roda com ~768 MiB de memória direta e ~255 MiB
+   de memória flexível (orçamento de homebrew, não os GB de um jogo retail;
+   ver as notas do port de Ship of Harkinian). A config do sample do OpenOrbis
+   pede 250 MiB system shared + 512 MiB video shared = 762 MiB diretos; o
+   ELF do app tem ~18 MiB de PT_LOAD (10,3 + 6,1 + 0,6 + 0,56 MiB) já
+   mapeados, então `sceCompositorInit` não consegue alocar e `eglGetDisplay`
+   devolve `EGL_NO_DISPLAY`.
+8. **Fix do Piglet (`PS4Application.cpp` + `ps4/haxe/Makefile`):**
+   - ordem do sample do OpenOrbis: `sceSysmoduleLoadModuleInternal`
+     (SYSTEM_SERVICE), módulos do sistema (`libSceSysCore`, `libSceMbus`,
+     `libSceIpmi`, `libSceSystemService`, `libSceUserService`,
+     `libSceAudioOut`, `libScePad`), depois `libScePigletv2VSH.sprx`,
+     `libSceShaccVSH.sprx` (compilador GLSL de runtime) e
+     `libScePrecompiledShaders.sprx` (opcional). O
+     `sceSystemServiceHideSplashScreen` agora roda depois do contexto EGL,
+     como no sample.
+   - o Piglet de firmware retail não traz o compilador GLSL: o
+     `libScePigletv2VSH.sprx` é procurado primeiro no par baixado em
+     `/data/self/system/common/lib` (Piglet + Shacc juntos) e depois no
+     sandbox (`/<sandbox>/common/lib`); o `libSceShaccVSH.sprx` é procurado
+     ao lado do Piglet carregado e depois no outro diretório. Sem ele o
+     contexto sobe mas o OpenFL não compila shaders; o log avisa quando não
+     encontrou. É preciso copiar o par para `/data/self/system/common/lib`
+     se o sandbox não tiver o Shacc.
+   - pad: `sceUserServiceInitialize` recebe a struct de prioridade `700`
+     (como o port do SoH) em vez de `nullptr`; falhas são logadas e não são
+     fatais.
+   - config do Piglet: lista de planos tentados em ordem até `eglGetDisplay`
+     funcionar — 128+256 MiB diretos, 128+128, 64+128, 64+64 — com
+     `maxMappedFlexibleMemory` 128/128/96/64/64 MiB,
+     `drawCommandBufferSize` 4/1 MiB, `lcueResourceBufferSize` 4/1 MiB,
+     `flags` = `USE_COMPOSITE_EXT | 0x60 | USE_FLEXIBLE_MEMORY` (o flag de
+     flexível sai quando o plano não usa essa memória), `processOrder = 1`,
+     `unk_0x5C = 2`. Antes de cada plano, checa o maior bloco direto livre
+     (`sceKernelAvailableDirectMemorySize`); se não cabe, pula.
+   - log em cada etapa com `sceKernelDebugOutText(0, ...)` (e stderr): início,
+     handles dos módulos, memória (total direto, maior bloco livre, flexível
+     livre), cada config, resultado de `eglGetDisplay`/`eglInitialize`/
+     `eglBindAPI`/`eglSwapInterval`/`eglChooseConfig`/
+     `eglCreateWindowSurface`/`eglCreateContext`/`eglMakeCurrent`, strings
+     GL e hide splash.
+   - `eglSwapInterval(dpy, 0)` logo depois do `eglBindAPI` (como o sample);
+     `SetVSyncMode` não chama mais `eglSwapInterval(1)` depois do
+     `eglMakeCurrent` (há relatos de `eglSwapBuffers` travar com intervalo 1);
+     o loop continua o pacing por `frameUsec`.
+   - falha é fatal: `MakeWindow` chama `ps4Fatal` (log + `fflush` + `_exit(1)`)
+     se o contexto não subir, e `CreateApplication` faz o mesmo se o módulo
+     Piglet não carregar. Nenhum shader é compilado sem contexto.
+   - `ps4/haxe/Makefile`: `create-fself` agora usa
+     `--paid 0x3800000000000035 --authinfo <blob do sample piglet>` (o auth
+     info que o flat_z documentou como necessário para o Piglet);
+     `param.sfo` com `CATEGORY gde`, `FORMAT obs`, `SYSTEM_VER 1020`, como no
+     sample.
+9. **Console:** com o PKG `ps4-haxe` gerado, instalar
    `IV0000-FNFN00002_00-HAXEPS4000000000.pkg` e conferir:
    - fundo azul (`0, 0, 160`) e sprite branco;
    - setas do controle movem o sprite;
