@@ -26,6 +26,7 @@ all: $(CONTENT_ID).pkg
 elf: $(PROJDIR)/Main
 
 $(PROJDIR)/Main: $(wildcard src/*.hx) $(wildcard native/*) toolchain/ps4-toolchain.xml
+	@mkdir -p $(@D)
 	# Keep DWARF in the ELF artifact so PS4 crash addresses can be resolved to
 	# hxcpp and native source locations with llvm-symbolizer.
 	if [ -n "$(LIME_ELF)" ]; then \
