@@ -262,10 +262,41 @@ desenhe um sprite e o mova pelo controle. Áudio está fora deste ciclo.
    `<orbis/Pigletv2VSH.h>` (que puxa `GLES2/gl2ext.h`). Os `PFNGL*PROC` das
    duas árvores têm assinaturas diferentes. `PS4Application.cpp` agora só
    declara `lime::OpenGLBindings::Init()`, e o `OpenGLBindings.cpp` no
-   patch inclui apenas `<EGL/egl.h>` no PS4. Objetos são cacheados
-   (`actions/cache` em `ps4/flixel/build/ps4/obj`) e `-O1` substitui `-O2`
-   para acelerar as iterações.
-3. **Console:** com o PKG `ps4-haxe` gerado, instalar
+   patch inclui apenas `<EGL/egl.h>` no PS4. `-O1` substitui `-O2` para
+   acelerar as iterações.
+3. **Run `50803763223` (commit `7a5728fd1`):** a colisão de glad sumiu e o
+   build chegou ao mbedtls 2.28.2. `entropy_poll.c` falhou em
+   `#include <sys/sysctl.h>`: o alvo `x86_64-pc-freebsd12-elf` define
+   `__FreeBSD__`, então o mbedtls entrava no caminho BSD de `KERN_ARND`.
+   Além disso, `getrandom()`/`getentropy()` do libc do OpenOrbis são stubs
+   (`getrandom` sempre retorna -1 com errno `0x4E`) e não há
+   `/dev/urandom` no sandbox. Correções:
+   - `-DMBEDTLS_NO_PLATFORM_ENTROPY` e `-DMBEDTLS_ENTROPY_HARDWARE_ALT` no
+     `<compiler id="ps4">` do `ps4-toolchain.xml` (o bloco FreeBSD inteiro
+     fica fora do `#if !defined(MBEDTLS_NO_PLATFORM_ENTROPY)`);
+   - `ps4/lime/PS4Entropy.cpp` implementa `mbedtls_hardware_poll` sobre
+     `libSceRandom`: carrega `ORBIS_SYSMODULE_RANDOM` (0x00BA) uma vez via
+     `sceSysmoduleIsLoaded`/`sceSysmoduleLoadModule` e chama
+     `sceRandomGetRandomNumber` em blocos de no máximo 64 bytes;
+     `extern "C" int sceRandomGetRandomNumber(void*, size_t)` é declarado à
+     mão porque `<orbis/Random.h>` omite os parâmetros; `-lSceRandom` entrou
+     no linker; qualquer falha retorna `MBEDTLS_ERR_ENTROPY_SOURCE_FAILED`
+     (nada de clock ou valor fixo);
+   - o build agora roda em `setsid` e um watcher no log mata o grupo de
+     processos (`neko`/haxelib/clang) no primeiro
+     `fatal error:`/`error:`/`ld.lld: error:`, em vez de esperar o timeout
+     (o run anterior ficou 37 min pendurado depois do erro); guarda de 88
+     min dentro de `timeout-minutes: 90`;
+   - `HXCPP_COMPILE_CACHE` aponta para `build/ps4/obj/hxcpp-cache`, dentro
+     do caminho restaurado/salvo pelo cache. Sem ele o hxcpp ignora o cache
+     de conteúdo (`Ignoring compiler cache because HXCPP_COMPILE_CACHE is
+     not valid`) e compara mtime, que nunca bate em checkout novo. O passo
+     usa `actions/cache/restore@v4` + `actions/cache/save@v4` com
+     `if: always()`; `HXCPP_CACHE_MB=0` desliga a poda automática;
+   - os shims `clang++`/`ld.lld` gravam o objeto/saída em `.tmp.$$` e
+     renomeiam só em sucesso, então um kill no meio da compilação não deixa
+     `.o` truncado no cache.
+4. **Console:** com o PKG `ps4-haxe` gerado, instalar
    `IV0000-FNFN00002_00-HAXEPS4000000000.pkg` e conferir:
    - fundo azul (`0, 0, 160`) e sprite branco;
    - setas do controle movem o sprite;
