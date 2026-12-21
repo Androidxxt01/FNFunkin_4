@@ -116,6 +116,7 @@ jobs:
           cp "$GITHUB_WORKSPACE/ps4/lime/PS4Application.cpp" project/src/backend/ps4/
           cp "$GITHUB_WORKSPACE/ps4/lime/PS4Entropy.cpp" project/src/backend/ps4/
           cp "$GITHUB_WORKSPACE/ps4/lime/PS4System.cpp" project/src/backend/ps4/
+          cp "$GITHUB_WORKSPACE/ps4/lime/PS4ThreadAtexit.cpp" project/src/backend/ps4/
           cp "$GITHUB_WORKSPACE/ps4/lime/PS4Font.cpp" project/src/backend/ps4/
           cp "$GITHUB_WORKSPACE/ps4/lime/PS4Audio.cpp" project/src/backend/ps4/
           cp "$GITHUB_WORKSPACE/ps4/lime/PS4ImageFormats.cpp" project/src/graphics/format/
@@ -158,8 +159,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ps4/flixel/build/ps4/obj
-          key: ps4-obj-${{ hashFiles('hmm.json', 'ps4/**') }}
+          key: ps4-obj-${{ hashFiles('hmm.json', 'ps4/lime/**', 'ps4/haxe/**', 'ps4/flixel/src/**', 'ps4/flixel/project.xml', '.github/workflows/ps4-haxe.yml') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
+            ps4-obj-${{ hashFiles('hmm.json', 'ps4/lime/**', 'ps4/haxe/**', 'ps4/flixel/src/**', 'ps4/flixel/project.xml', '.github/workflows/ps4-haxe.yml') }}-
             ps4-obj-
 
       - name: Build HaxeFlixel PS4 demo
@@ -259,12 +261,12 @@ jobs:
           exit "$status"
 
       - name: Save hxcpp objects
-        if: always() && steps.ps4-obj-cache.outputs.cache-hit != 'true'
+        if: always()
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: ps4/flixel/build/ps4/obj
-          key: ps4-obj-${{ hashFiles('hmm.json', 'ps4/**') }}
+          key: ps4-obj-${{ hashFiles('hmm.json', 'ps4/lime/**', 'ps4/haxe/**', 'ps4/flixel/src/**', 'ps4/flixel/project.xml', '.github/workflows/ps4-haxe.yml') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package HaxeFlixel PS4 demo
         working-directory: ps4/haxe

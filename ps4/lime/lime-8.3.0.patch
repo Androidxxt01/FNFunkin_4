@@ -1,5 +1,5 @@
 diff --git a/project/Build.xml b/project/Build.xml
-index d863cb51..05b604e6 100644
+index d863cb51..75644c7c 100644
 --- a/project/Build.xml
 +++ b/project/Build.xml
 @@ -16,19 +16,19 @@
@@ -50,7 +50,7 @@ index d863cb51..05b604e6 100644
  			<compilerflag value="-DLIME_OPENGL_GLES2" if="android || iphone" />
  			<compilerflag value="-DLIME_OPENGL" />
  
-@@ -181,6 +181,20 @@
+@@ -181,6 +181,21 @@
  
  		</section>
  
@@ -63,6 +63,7 @@ index d863cb51..05b604e6 100644
 +			<file name="src/backend/ps4/PS4Application.cpp" />
 +			<file name="src/backend/ps4/PS4Entropy.cpp" />
 +			<file name="src/backend/ps4/PS4System.cpp" />
++			<file name="src/backend/ps4/PS4ThreadAtexit.cpp" />
 +			<file name="src/backend/ps4/PS4Font.cpp" />
 +			<file name="src/backend/ps4/PS4Audio.cpp" />
 +			<file name="src/graphics/format/PS4ImageFormats.cpp" />
@@ -71,7 +72,7 @@ index d863cb51..05b604e6 100644
  		<section if="LIME_SDL_IMAGE">
  
  			<compilerflag value="-I${NATIVE_TOOLKIT_PATH}/sdl_image/include" />
-@@ -231,25 +245,26 @@
+@@ -231,25 +246,26 @@
  		<file name="src/math/Rectangle.cpp" />
  		<file name="src/math/Vector2.cpp" />
  		<file name="src/system/CFFIPointer.cpp" />
