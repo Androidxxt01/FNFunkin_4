@@ -296,7 +296,30 @@ desenhe um sprite e o mova pelo controle. Áudio está fora deste ciclo.
    - os shims `clang++`/`ld.lld` gravam o objeto/saída em `.tmp.$$` e
      renomeiam só em sucesso, então um kill no meio da compilação não deixa
      `.o` truncado no cache.
-4. **Console:** com o PKG `ps4-haxe` gerado, instalar
+4. **Run `50820144133` (commit `08ef59a69`):** o mbedtls passou, todos os
+   ~1200 objetos compilaram e o linker rodou. O erro virou um único símbolo
+   indefinido: `__cxa_thread_atexit_impl`, chamado pelo
+   `__cxa_thread_atexit` do `libc++abi` por causa do
+   `static thread_local ThreadInfoHolder threadHolder` do
+   `src/hx/Thread.cpp` do hxcpp. O libc do PS4 não exporta esse símbolo
+   (glibc exporta; o `cxa_thread_atexit.cpp.o` do `libc++abi.a` só repassa a
+   chamada). `ps4/lime/PS4ThreadAtexit.cpp` implementa o ABI do glibc com
+   uma `pthread_key_t`: cada registro empilha `{dtor, obj}` e o destructor
+   da key (executado na saída da thread) chama os destructors em LIFO,
+   limpando o slot antes para permitir novo registro durante a destruição.
+   O fail-fast funcionou: erro às 14:38:01, grupo `setsid` morto e passo
+   encerrado com exit 1 às 14:38:02 (antes ficava pendurado).
+   A chave do cache salva no fim do run (`ps4-obj-dacaa...`) não batia com
+   a chave restaurada (`ps4-obj-a37b...`) porque `hashFiles('ps4/**')`
+   passou a incluir `ps4/flixel/build` no passo de save, executado depois
+   do build. Agora a chave hasheia só entradas de fonte
+   (`hmm.json`, `ps4/lime/**`, `ps4/haxe/**`, `ps4/flixel/src/**`,
+   `ps4/flixel/project.xml`, o próprio workflow) e leva sufixo
+   `${{ github.run_id }}-${{ github.run_attempt }}`; o restore usa
+   `restore-keys` com prefixo do hash das fontes e fallback `ps4-obj-`.
+   O save roda sempre (`if: always()`), então caches parciais de builds que
+   falharam continuam acumulando objetos para o próximo run.
+5. **Console:** com o PKG `ps4-haxe` gerado, instalar
    `IV0000-FNFN00002_00-HAXEPS4000000000.pkg` e conferir:
    - fundo azul (`0, 0, 160`) e sprite branco;
    - setas do controle movem o sprite;
