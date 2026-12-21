@@ -328,7 +328,16 @@ desenhe um sprite e o mova pelo controle. Áudio está fora deste ciclo.
    `cp ApplicationMain out/Main: No such file or directory` (a regra
    `$(PROJDIR)/Main` do `Makefile` não criava o diretório). A regra agora
    faz `mkdir -p $(@D)` antes do `cp`.
-6. **Console:** com o PKG `ps4-haxe` gerado, instalar
+6. **Run `50828543988` (commit `9fabf74f7`) — CI verde.** O cache foi
+   restaurado (`ps4-obj-16f4...-50826140141-1`), o build levou ~20 s
+   (`LD-END 0`), `create-fself`, `create-gp4` e `PkgTool.Core pkg_build`
+   rodaram, e o artefato `ps4-haxe` (35.887.654 bytes) foi publicado com:
+   - `IV0000-FNFN00002_00-HAXEPS4000000000.pkg` — 23.003.136 bytes, magic
+     `7f 43 4e 54` (`7fCNT`), Content ID presente;
+   - `eboot.bin` — 20.632.768 bytes;
+   - `out/Main` — 25.521.216 bytes, ELF `ET_DYN` x86-64 com DWARF.
+   O save gravou `ps4-obj-070344...-50828543988-1`.
+7. **Console:** com o PKG `ps4-haxe` gerado, instalar
    `IV0000-FNFN00002_00-HAXEPS4000000000.pkg` e conferir:
    - fundo azul (`0, 0, 160`) e sprite branco;
    - setas do controle movem o sprite;
