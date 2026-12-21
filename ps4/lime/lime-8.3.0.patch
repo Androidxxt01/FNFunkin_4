@@ -1,5 +1,5 @@
 diff --git a/project/Build.xml b/project/Build.xml
-index d863cb51..75644c7c 100644
+index d863cb5..75644c7 100644
 --- a/project/Build.xml
 +++ b/project/Build.xml
 @@ -16,19 +16,19 @@
@@ -110,7 +110,7 @@ index d863cb51..75644c7c 100644
  	</files>
  
 diff --git a/project/lib/glad-files.xml b/project/lib/glad-files.xml
-index 2393a0f2..69a03113 100644
+index 2393a0f..69a0311 100644
 --- a/project/lib/glad-files.xml
 +++ b/project/lib/glad-files.xml
 @@ -4,9 +4,9 @@
@@ -126,10 +126,10 @@ index 2393a0f2..69a03113 100644
  	</files>
  
 diff --git a/project/src/bindings/opengl/OpenGLBindings.cpp b/project/src/bindings/opengl/OpenGLBindings.cpp
-index 40a6bf67..53fb16f7 100644
+index 40a6bf6..540eee7 100644
 --- a/project/src/bindings/opengl/OpenGLBindings.cpp
 +++ b/project/src/bindings/opengl/OpenGLBindings.cpp
-@@ -2,7 +2,13 @@
+@@ -2,7 +2,17 @@
  
  #include <hx/CFFIPrime.h>
  #include <map>
@@ -139,16 +139,114 @@ index 40a6bf67..53fb16f7 100644
 +// Only EGL is needed for eglGetProcAddress. Pigletv2VSH.h pulls in
 +// GLES2/gl2ext.h, whose PFN* typedefs collide with glad's gles2.h.
 +#include <EGL/egl.h>
++#include <orbis/libkernel.h>
++#include <cstdarg>
++#include <cstdint>
++#include <cstdio>
 +#endif
  #include <string>
  #include <system/CFFIPointer.h>
  #include <system/Mutex.h>
-@@ -2115,8 +2121,12 @@ namespace lime
+@@ -408,9 +418,74 @@ namespace lime
+ 		glColorMask(red, green, blue, alpha);
+ 	}
+ 
++#ifdef LIME_PS4
++	// Shader compile diagnostics for Piglet. Writes to the kernel debug sink
++	// (klog) and stderr, same as ps4Log in PS4Application.cpp.
++	static void ps4ShaderLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
++	static void ps4ShaderLog(const char *fmt, ...)
++	{
++		char line[1024];
++		va_list args;
++		va_start(args, fmt);
++		int len = vsnprintf(line, sizeof(line), fmt, args);
++		va_end(args);
++		if (len <= 0)
++		{
++			return;
++		}
++		sceKernelDebugOutText(0, line);
++		fputs(line, stderr);
++		fflush(stderr);
++	}
++#endif
++
+ 	void lime_gl_compile_shader(int shader)
+ 	{
++#ifdef LIME_PS4
++		void *compilePtr = (void *)(uintptr_t)glCompileShader;
++		GLenum staleError = glGetError();
++		ps4ShaderLog("[lime-ps4] glCompileShader=%p (%s) shader=%d glGetError(before)=0x%04x\n",
++		             compilePtr, compilePtr ? "non-null" : "NULL", shader, (unsigned)staleError);
++		if (!compilePtr)
++		{
++			return;
++		}
++
+ 		glCompileShader(shader);
++		GLenum compileError = glGetError();
++
++		GLint shaderType = 0, compileStatus = -1, logLength = -1, sourceLength = -1;
++		glGetShaderiv(shader, GL_SHADER_TYPE, &shaderType);
++		glGetShaderiv(shader, GL_COMPILE_STATUS, &compileStatus);
++		glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &logLength);
++		glGetShaderiv(shader, GL_SHADER_SOURCE_LENGTH, &sourceLength);
++		ps4ShaderLog("[lime-ps4] shader %d type=0x%04x compile_status=%d info_log_length=%d source_length=%d glGetError(after compile)=0x%04x\n",
++		             shader, (unsigned)shaderType, (int)compileStatus, (int)logLength, (int)sourceLength, (unsigned)compileError);
++
++		char logBuf[512];
++		logBuf[0] = '\0';
++		GLsizei logWritten = 0;
++		if (glGetShaderInfoLog)
++		{
++			glGetShaderInfoLog(shader, (GLsizei)sizeof(logBuf), &logWritten, logBuf);
++		}
++		logBuf[sizeof(logBuf) - 1] = '\0';
++		ps4ShaderLog("[lime-ps4] glGetShaderInfoLog returned %d bytes: %s\n", (int)logWritten, logBuf);
++
++		char sourceBuf[301];
++		sourceBuf[0] = '\0';
++		GLsizei sourceWritten = 0;
++		if (glGetShaderSource)
++		{
++			glGetShaderSource(shader, (GLsizei)sizeof(sourceBuf), &sourceWritten, sourceBuf);
++		}
++		sourceBuf[sizeof(sourceBuf) - 1] = '\0';
++		ps4ShaderLog("[lime-ps4] shader source (first %d chars of %d):\n%s\n",
++		             (int)sourceWritten, (int)sourceLength, sourceBuf);
++		ps4ShaderLog("[lime-ps4] glGetError(after diagnostics)=0x%04x\n", (unsigned)glGetError());
++#else
++		glCompileShader(shader);
++#endif
+ 	}
+ 
+ 	void lime_gl_compressed_tex_image_2d(int target, int level, int internalformat, int width, int height, int border, int imageSize, double data)
+@@ -2115,8 +2190,31 @@ namespace lime
  #if defined(LIME_GLAD)
  
  #ifdef LIME_OPENGL_GLES2
 +#ifdef LIME_PS4
-+			gladLoadGLES2((GLADloadfunc)eglGetProcAddress);
++			int gladResult = gladLoadGLES2((GLADloadfunc)eglGetProcAddress);
++			void *pigletBinaryProc = (void *)(uintptr_t)eglGetProcAddress("glPigletGetShaderBinarySCE");
++			ps4ShaderLog("[lime-ps4] gladLoadGLES2=%d glCompileShader=%p glShaderSource=%p glGetShaderInfoLog=%p glGetShaderSource=%p glGetShaderiv=%p glShaderBinary=%p glPigletGetShaderBinarySCE=%p\n",
++			             gladResult,
++			             (void *)(uintptr_t)glCompileShader,
++			             (void *)(uintptr_t)glShaderSource,
++			             (void *)(uintptr_t)glGetShaderInfoLog,
++			             (void *)(uintptr_t)glGetShaderSource,
++			             (void *)(uintptr_t)glGetShaderiv,
++			             (void *)(uintptr_t)glShaderBinary,
++			             pigletBinaryProc);
++			if (glGetIntegerv)
++			{
++				GLint binaryFormats = -1;
++				GLint programBinaryFormats = -1;
++				glGetIntegerv(GL_NUM_SHADER_BINARY_FORMATS, &binaryFormats);
++				glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &programBinaryFormats);
++				ps4ShaderLog("[lime-ps4] GL_NUM_SHADER_BINARY_FORMATS=%d GL_NUM_PROGRAM_BINARY_FORMATS=%d glGetError=0x%04x\n",
++				             (int)binaryFormats, (int)programBinaryFormats, (unsigned)glGetError());
++			}
 +#else
  			gladLoadGLES2((GLADloadfunc)SDL_GL_GetProcAddress);
  #endif
@@ -157,7 +255,7 @@ index 40a6bf67..53fb16f7 100644
  #ifdef LIME_OPENGL_GL
  			gladLoadGL((GLADloadfunc)SDL_GL_GetProcAddress);
 diff --git a/src/lime/tools/Platform.hx b/src/lime/tools/Platform.hx
-index 1838ba0e..75fb5df3 100644
+index 1838ba0..75fb5df 100644
 --- a/src/lime/tools/Platform.hx
 +++ b/src/lime/tools/Platform.hx
 @@ -7,6 +7,7 @@ enum abstract Platform(String) from hxp.HostPlatform
@@ -169,7 +267,7 @@ index 1838ba0e..75fb5df3 100644
  	var CUSTOM = null;
  
 diff --git a/tools/CommandLineTools.hx b/tools/CommandLineTools.hx
-index 8d166ba3..a7bb99a7 100644
+index 8d166ba..a7bb99a 100644
 --- a/tools/CommandLineTools.hx
 +++ b/tools/CommandLineTools.hx
 @@ -18,8 +18,8 @@ import lime.tools.Dependency;

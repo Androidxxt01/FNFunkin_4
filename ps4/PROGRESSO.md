@@ -404,9 +404,122 @@ desenhe um sprite e o mova pelo controle. Áudio está fora deste ciclo.
    - **Options** encerra o app;
    - log em `/data/funkin/log.txt` (o backend Lime ainda precisa gravar o
      mesmo arquivo do demo mínimo).
+10. **Console — segundo boot (run `50917238015`, commit `303960f61`):**
+    o Piglet sobe de fato (`[lime-ps4] Piglet context ready (EGL 1.4,
+    1920x1080)`, `GL_VENDOR=Sony Interactive Entertainment Inc.`,
+    `GL_RENDERER=Piglet`, `GL_VERSION=OpenGL ES 2.0 Piglet`), com
+    `libScePigletv2VSH.sprx` (handle 45) e `libScePrecompiledShaders.sprx`
+    (handle 46) vindos do sandbox. O `libSceShaccVSH.sprx` não existe no
+    sandbox nem em `/data/self/system/common/lib` (`failed: 0x80020002` nos
+    dois caminhos); o nosso log avisa `libSceShaccVSH.sprx not found ...;
+    runtime shader compilation will likely fail`. Logo depois o OpenFL falha
+    no primeiro shader: `[openfl.display.Shader] ERROR: Error compiling
+    vertex shader ` (mensagem vazia porque o info log veio vazio), o hxcpp
+    imprime `Error : [openfl.display.Shader] ERROR: ...` e o processo morre
+    com `signal: 12 (SIGSYS)`. A causa do erro de shader e a do SIGSYS
+    estão na seção abaixo; o log completo está em `ps4/klog.txt`.
 
 Se algum item falhar, coletar o log e/ou o output do console e ajustar
 `ps4/lime/PS4Application.cpp` ou `ps4/haxe/native/ps4_native.cpp`.
+
+## Shader compilation no Piglet: causa e opções
+
+### O que o klog mostra
+
+- O `glCompileShader` existe no `libScePigletv2VSH.sprx` (o `.so` do
+  toolchain OpenOrbis exporta `glCompileShader`, `glShaderSource`,
+  `glGetShaderInfoLog`, `glGetShaderSource`, `glGetShaderiv`,
+  `glShaderBinary` e `glPigletGetShaderBinarySCE`, entre outros). O problema
+  não é símbolo ausente: o Piglet retail recusa a compilação e o info log
+  sai vazio, então o `Shader.hx` do OpenFL lança `Error compiling vertex
+  shader ` sem detalhe.
+- O firmware retail não traz o compilador GLSL de runtime: no
+  `libScePigletv2VSH.sprx` retail o código do compilador foi removido e o
+  `libSceShaccVSH.sprx` é módulo de devkit (flatz, write-up "OpenGL ES
+  implementation on the PS4"; OpenOrbis issue #181). A mensagem do próprio
+  Piglet é `[PIG]E-pglPlatformShaderCompile:221 - Shader compiler not
+  supported!`. Sem o Shacc carregado o contexto EGL/GLES2 funciona, mas
+  `glCompileShader` de shaders GLSL em texto falha.
+
+### Por que o processo termina em SIGSYS
+
+- Não é crash do Piglet. O OpenFL lança uma exceção Haxe dentro do `main`
+  do hxcpp; o `catch (Dynamic e)` do `HxcppMain.h` imprime `Error : %s` e
+  `main` retorna `-1`. O libc do eboot faz `exit(-1)` → `_Exit(-1)` →
+  `_exit@plt` (`0xa4d850`), que cai no stub `_exit` do `libkernel_sys.sprx`
+  em `0x800003420` (`BrT=0x800003420`, `rip=0x80000342c`). Esse stub executa
+  a syscall 0 (`nosys` na tabela PS4), que o kernel responde com `SIGSYS`
+  (`signal: 12`, `reason=0xc`, crash report `CE-34878-0`). Os registradores
+  confirmam o caminho: `rdi=rbx=0xffffffff` é o `-1` do `exit(-1)` e
+  `rax=0` é o número da syscall. O `ps4Fatal` (que chama `_exit(1)`) não
+  participa. No console, `_exit`/`exit`/`return` de `main` sempre termina
+  assim; ports como o SoH/PS5SX2 encerram com
+  `sceSystemServiceLoadExec("exit", ...)` e deixam `_exit` só como fallback.
+
+### Diagnóstico novo (patch Lime)
+
+- `ps4/lime/lime-8.3.0.patch` (em `OpenGLBindings.cpp`, só sob `LIME_PS4`):
+  - depois do `gladLoadGLES2` em `OpenGLBindings::Init()`, loga o retorno
+    do glad, os ponteiros `glCompileShader`, `glShaderSource`,
+    `glGetShaderInfoLog`, `glGetShaderSource`, `glGetShaderiv`,
+    `glShaderBinary`, `eglGetProcAddress("glPigletGetShaderBinarySCE")`,
+    `GL_NUM_SHADER_BINARY_FORMATS` e `GL_NUM_PROGRAM_BINARY_FORMATS`;
+  - em `lime_gl_compile_shader()` (toda chamada do Haxe/OpenFL passa por
+    aqui), loga `glGetError` antes e depois, `GL_SHADER_TYPE`,
+    `GL_COMPILE_STATUS`, `GL_INFO_LOG_LENGTH`, `GL_SHADER_SOURCE_LENGTH`,
+    o texto de `glGetShaderInfoLog` (até 511 bytes), os primeiros 300
+    caracteres do `glGetShaderSource` e o `glGetError` depois das consultas;
+  - tudo via `sceKernelDebugOutText(0, ...)` + stderr, prefixo `[lime-ps4]`.
+
+### Opções para ter shaders no Piglet
+
+1. **Par devkit 4.74 (Piglet + Shacc) com os patches do flatz.** É o
+   caminho que os ports de homebrew usam. Extrair
+   `libScePigletv2VSH.sprx` e `libSceShaccVSH.sprx` do PUP de devkit 4.74
+   (decrypt para ELF/fSELF), colocar em `sce_module/` do app (ou em
+   `/data/self/system/common/lib` num console com HEN que permita carregar
+   de lá) e aplicar no Piglet carregado os patches de memória do flatz
+   (`SDL_ps4piglet.c`, `flatz/ps4_gl_test`):
+   - `base+0x5451F ← {0x31,0xC0,0xFF,0xC0,0x90}` (força o check do
+     compilador de runtime a dar 1);
+   - `base+0xB2DEC=0`, `base+0xB2DED=0`, `base+0xB2DEE=1`, `base+0xB2E21=1`
+     (marca que o compilador de runtime existe);
+   - `*(int32_t *)(base+0xB2E24) = shaccModId` (o handle devolvido por
+     `sceKernelLoadStartModule` do Shacc).
+   Os offsets são do `libScePigletv2VSH.sprx` do PUP 4.74; em outro
+   firmware/build seria preciso re-derivar. Nada de binário da Sony entra no
+   repositório: o par é colocado no console. Com isso o `glCompileShader`
+   do OpenFL passa a funcionar como em qualquer GLES2.
+2. **Pré-compilar os shaders offline e carregar com `glShaderBinary`.**
+   Sem o par devkit: o Piglet retail aceita binários nativos via
+   `glShaderBinary` (formato 0 = PSSL segundo o sample OpenOrbis
+   `samples/piglet`, que pega blobs prontos de
+   `libScePrecompiledShaders.sprx` com `glShaderBinary(1, &id, 0, blob,
+   len)`; no ioQuake3-PS4 o formato visto no console é `0x9270`, e
+   `glPigletGetShaderBinarySCE` devolve o formato/estrutura atual — o
+   diagnóstico novo imprime se essa função existe e quantos formatos o
+   contexto reporta). O trabalho: (a) descobrir o formato exato no console
+   (rodando uma vez com Shacc e capturando o retorno de
+   `glPigletGetShaderBinarySCE` ou o blob binário dos shaders do OpenFL),
+   (b) gerar os blobs dos shaders do OpenFL/Flixel offline, (c) hook no
+   Lime/OpenFL para trocar `shaderSource` + `compileShader` por
+   `glShaderBinary` quando o binário estiver na tabela. É mais trabalhoso,
+   mas não depende de módulo de devkit.
+3. **Renderizador GNM em vez do Piglet.** O GNM é o backend nativo do PS4
+   e tem ferramentas da comunidade (opengnm, opengnm-psbc SPIR-V→GNM).
+   Exigiria trocar o backend gráfico do Lime inteiro (contexto, buffers,
+   texturas, shaders, apresentação) — reescrita grande, fora do escopo de
+   um patch.
+4. **Saída limpa.** Independente dos shaders, trocar o encerramento por
+   `sceSystemServiceLoadExec("exit", ...)` (com fallback `_exit`) para não
+   deixar o sistema registrar crash `CE-34878-0` quando o app fecha. Para
+   falhas fatais (`ps4Fatal`) vale o mesmo.
+
+Enquanto o Shacc não estiver no console, o próximo passo é rodar o PKG do
+próximo build com o diagnóstico acima e confirmar no klog o retorno do
+`gladLoadGLES2`, os ponteiros das funções GL e o `glGetError`/info log do
+`glCompileShader`; o teste também mostra se `glPigletGetShaderBinarySCE`
+existe no firmware atual (caminho 2).
 
 ## Observações
 
