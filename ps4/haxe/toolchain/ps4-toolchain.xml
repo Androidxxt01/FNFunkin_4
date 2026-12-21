@@ -22,6 +22,8 @@
   <flag value="-DNEKO_LINUX" />
   <flag value="-D_POSIX_C_SOURCE=200809L" />
   <flag value="-D_GNU_SOURCE" />
+  <flag value="-DMBEDTLS_NO_PLATFORM_ENTROPY" />
+  <flag value="-DMBEDTLS_ENTROPY_HARDWARE_ALT" />
   <flag value="-I${NATIVE_DIR}" if="NATIVE_DIR" />
   <flag value="-include${NATIVE_DIR}/openorbis_pthread_abi.h" if="NATIVE_DIR" />
   <flag value="-isysroot" />
@@ -65,6 +67,7 @@
   <lib name="-lScePigletv2VSH" />
   <lib name="-lScePrecompiledShaders" />
   <lib name="-lSceRtc" />
+  <lib name="-lSceRandom" />
   <lib name="${OO_PS4_TOOLCHAIN}/lib/crt1.o" />
   <ext value="" />
   <outflag value="-o " />

@@ -1,12 +1,63 @@
 #!/usr/bin/env bash
 # Log every compiler invocation with start/end times, then run the real clang++.
-# Used by CI to find which translation unit stalls the PS4 build.
+# Object output goes to a temp path and is renamed on success, so a killed
+# compile never leaves a truncated .o in hxcpp's content-addressed cache.
+log="${PS4_SHIM_LOG:?PS4_SHIM_LOG is not set}"
+real="${PS4_REAL_CLANG:?PS4_REAL_CLANG is not set}"
+
 {
 	printf '%s START' "$(date -u +%H:%M:%S)"
 	printf ' %q' "$@"
 	printf '\n'
-} >> "${PS4_SHIM_LOG:?PS4_SHIM_LOG is not set}"
-"${PS4_REAL_CLANG:?PS4_REAL_CLANG is not set}" "$@"
+} >> "$log"
+
+args=("$@")
+out=""
+out_idx=-1
+out_joined=0
+for ((i = 0; i < ${#args[@]}; i++)); do
+	a="${args[$i]}"
+	case "$a" in
+		-o)
+			if (( i + 1 < ${#args[@]} )); then
+				out="${args[$((i + 1))]}"
+				out_idx=$((i + 1))
+				out_joined=0
+			fi
+			;;
+		-o*)
+			out="${a#-o}"
+			out_idx=$i
+			out_joined=1
+			;;
+	esac
+done
+
+tmp=""
+cleanup()
+{
+	if [ -n "$tmp" ]; then
+		rm -f "$tmp"
+	fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if [ -n "$out" ]; then
+	tmp="${out}.tmp.$$"
+	if [ "$out_joined" -eq 1 ]; then
+		args[$out_idx]="-o${tmp}"
+	else
+		args[$out_idx]="$tmp"
+	fi
+fi
+
+"$real" "${args[@]}"
 status=$?
-printf '%s END %d %s\n' "$(date -u +%H:%M:%S)" "$status" "$*" >> "$PS4_SHIM_LOG"
+if [ "$status" -eq 0 ] && [ -n "$tmp" ]; then
+	mv -f "$tmp" "$out"
+	tmp=""
+fi
+printf '%s END %d %s\n' "$(date -u +%H:%M:%S)" "$status" "$*" >> "$log"
 exit "$status"

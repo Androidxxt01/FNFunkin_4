@@ -1,12 +1,63 @@
 #!/usr/bin/env bash
 # Log the linker invocation with start/end times, then run the real ld.lld.
-# Used by CI; hxcpp does not print the link command when built with -verbose.
+# The output is written to a temp path and renamed on success so an aborted
+# link cannot leave a partial executable behind.
+log="${PS4_SHIM_LOG:?PS4_SHIM_LOG is not set}"
+real="${PS4_REAL_LD:?PS4_REAL_LD is not set}"
+
 {
 	printf '%s LD-START' "$(date -u +%H:%M:%S)"
 	printf ' %q' "$@"
 	printf '\n'
-} >> "${PS4_SHIM_LOG:?PS4_SHIM_LOG is not set}"
-"${PS4_REAL_LD:?PS4_REAL_LD is not set}" "$@"
+} >> "$log"
+
+args=("$@")
+out=""
+out_idx=-1
+out_joined=0
+for ((i = 0; i < ${#args[@]}; i++)); do
+	a="${args[$i]}"
+	case "$a" in
+		-o)
+			if (( i + 1 < ${#args[@]} )); then
+				out="${args[$((i + 1))]}"
+				out_idx=$((i + 1))
+				out_joined=0
+			fi
+			;;
+		-o*)
+			out="${a#-o}"
+			out_idx=$i
+			out_joined=1
+			;;
+	esac
+done
+
+tmp=""
+cleanup()
+{
+	if [ -n "$tmp" ]; then
+		rm -f "$tmp"
+	fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if [ -n "$out" ]; then
+	tmp="${out}.tmp.$$"
+	if [ "$out_joined" -eq 1 ]; then
+		args[$out_idx]="-o${tmp}"
+	else
+		args[$out_idx]="$tmp"
+	fi
+fi
+
+"$real" "${args[@]}"
 status=$?
-printf '%s LD-END %d\n' "$(date -u +%H:%M:%S)" "$status" >> "$PS4_SHIM_LOG"
+if [ "$status" -eq 0 ] && [ -n "$tmp" ]; then
+	mv -f "$tmp" "$out"
+	tmp=""
+fi
+printf '%s LD-END %d\n' "$(date -u +%H:%M:%S)" "$status" >> "$log"
 exit "$status"

@@ -114,6 +114,7 @@ jobs:
           git apply "$GITHUB_WORKSPACE/ps4/lime/lime-8.3.0.patch"
           mkdir -p project/src/backend/ps4 project/src/graphics/format project/lib
           cp "$GITHUB_WORKSPACE/ps4/lime/PS4Application.cpp" project/src/backend/ps4/
+          cp "$GITHUB_WORKSPACE/ps4/lime/PS4Entropy.cpp" project/src/backend/ps4/
           cp "$GITHUB_WORKSPACE/ps4/lime/PS4System.cpp" project/src/backend/ps4/
           cp "$GITHUB_WORKSPACE/ps4/lime/PS4Font.cpp" project/src/backend/ps4/
           cp "$GITHUB_WORKSPACE/ps4/lime/PS4Audio.cpp" project/src/backend/ps4/
@@ -152,8 +153,9 @@ jobs:
           cp "$LIME_NDLL" "$RUNNER_TEMP/lime/ndll/Linux64/"
           ls -la "$RUNNER_TEMP/lime/ndll/Linux64"
 
-      - name: Cache hxcpp objects
-        uses: actions/cache@v4
+      - name: Restore hxcpp objects
+        id: ps4-obj-cache
+        uses: actions/cache/restore@v4
         with:
           path: ps4/flixel/build/ps4/obj
           key: ps4-obj-${{ hashFiles('hmm.json', 'ps4/**') }}
@@ -162,6 +164,7 @@ jobs:
 
       - name: Build HaxeFlixel PS4 demo
         working-directory: ps4/flixel
+        timeout-minutes: 90
         run: |
           # hxcpp prints the compile command for every threaded file, but runs
           # the final linker silently under -verbose. Install the repo shims so
@@ -182,17 +185,86 @@ jobs:
           echo "$shim" >> "$GITHUB_PATH"
           export PATH="$shim:$PATH"
 
-          # Keep the step below the job timeout so the shim log is always
-          # printed. hxcpp's HXCPP_EXIT_ON_ERROR path does not actually kill
-          # the process on this Neko build, so a compile error otherwise sits
-          # silent until the job is cancelled.
+          # Content-addressed object cache, inside the path restored and saved
+          # by actions/cache. Without HXCPP_COMPILE_CACHE hxcpp compares source
+          # mtimes, and a fresh checkout is always newer than restored objects.
+          export HXCPP_COMPILE_CACHE="$PWD/build/ps4/obj/hxcpp-cache"
+          export HXCPP_CACHE_MB=0
+          mkdir -p "$HXCPP_COMPILE_CACHE"
+          find "$HXCPP_COMPILE_CACHE" -name '*.tmp.*' -delete 2>/dev/null || true
+
+          build_log="$RUNNER_TEMP/ps4-build.log"
+          error_flag="$RUNNER_TEMP/ps4-build-error"
+          : > "$build_log"
+          rm -f "$error_flag"
+
+          # hxcpp's HXCPP_EXIT_ON_ERROR path does not terminate this Neko
+          # build: Tools.exit runs on a compile thread while the main thread
+          # keeps waiting. Run the build in its own session, stream its log,
+          # and kill the whole process group on the first compiler/linker
+          # error or at the wall-clock guard (the step timeout is 90 min).
+          setsid haxelib run lime build ps4 -verbose -nocffi > "$build_log" 2>&1 &
+          build_pid=$!
+          build_pgid="$(ps -o pgid= -p "$build_pid" | tr -d '[:space:]')"
+          if [ "$build_pgid" != "$build_pid" ]; then
+            echo "::error::setsid did not create a new process group ($build_pgid != $build_pid)"
+            pkill -KILL -x neko 2>/dev/null || true
+            pkill -KILL -x haxelib 2>/dev/null || true
+            kill -KILL "$build_pid" 2>/dev/null || true
+            exit 1
+          fi
+
+          tail -n +1 -F "$build_log" &
+          tail_pid=$!
+
+          (
+            deadline=$((SECONDS + 88 * 60))
+            while kill -0 "$build_pid" 2>/dev/null; do
+              if grep -qE '(: |^)(fatal )?error:|ld\.lld: error:' "$build_log"; then
+                echo "::error::PS4 build failed; killing hxcpp"
+                : > "$error_flag"
+                kill -KILL -- "-$build_pid" 2>/dev/null || true
+                exit 0
+              fi
+              if [ "$SECONDS" -ge "$deadline" ]; then
+                echo "::error::PS4 build exceeded 88 minutes; killing hxcpp"
+                : > "$error_flag"
+                kill -KILL -- "-$build_pid" 2>/dev/null || true
+                exit 0
+              fi
+              sleep 1
+            done
+          ) &
+          watch_pid=$!
+
           status=0
-          timeout --signal=INT 45m haxelib run lime build ps4 -verbose -nocffi || status=$?
+          wait "$build_pid" || status=$?
+          sleep 1
+          kill "$tail_pid" 2>/dev/null || true
+          wait "$tail_pid" 2>/dev/null || true
+          kill "$watch_pid" 2>/dev/null || true
+          wait "$watch_pid" 2>/dev/null || true
+
+          # A killed clang may have left only its temp output; object targets
+          # are renamed into place atomically by the shim.
+          find "$HXCPP_COMPILE_CACHE" -name '*.tmp.*' -delete 2>/dev/null || true
+          if [ -f "$error_flag" ]; then
+            status=1
+          fi
+
           echo "::group::ps4 build timings (tail)"
           grep -E "LD-START|LD-END|END [^0]| START .*(ExternalInterface|ImageDataUtil|PS4Application|DisplayMode|Bytes)" "$PS4_SHIM_LOG" | tail -n 60 || true
           tail -n 20 "$PS4_SHIM_LOG" || true
           echo "::endgroup::"
           exit "$status"
+
+      - name: Save hxcpp objects
+        if: always() && steps.ps4-obj-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ps4/flixel/build/ps4/obj
+          key: ps4-obj-${{ hashFiles('hmm.json', 'ps4/**') }}
 
       - name: Package HaxeFlixel PS4 demo
         working-directory: ps4/haxe
