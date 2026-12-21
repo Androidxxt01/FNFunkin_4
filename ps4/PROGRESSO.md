@@ -319,7 +319,16 @@ desenhe um sprite e o mova pelo controle. Áudio está fora deste ciclo.
    `restore-keys` com prefixo do hash das fontes e fallback `ps4-obj-`.
    O save roda sempre (`if: always()`), então caches parciais de builds que
    falharam continuam acumulando objetos para o próximo run.
-5. **Console:** com o PKG `ps4-haxe` gerado, instalar
+5. **Run `50826140141` (commit `a11757210`):** build e link verdes. O cache
+   foi restaurado do run anterior (`ps4-obj-dacaa...`), só
+   `PS4ThreadAtexit.cpp` e o link rodaram: o passo de build levou ~22 s e o
+   `ld.lld` terminou com `LD-END 0`, gerando `ApplicationMain`. O save
+   gravou `ps4-obj-16f4...-50826140141-1`.
+   O passo **Package** falhou só porque `out/` não existia:
+   `cp ApplicationMain out/Main: No such file or directory` (a regra
+   `$(PROJDIR)/Main` do `Makefile` não criava o diretório). A regra agora
+   faz `mkdir -p $(@D)` antes do `cp`.
+6. **Console:** com o PKG `ps4-haxe` gerado, instalar
    `IV0000-FNFN00002_00-HAXEPS4000000000.pkg` e conferir:
    - fundo azul (`0, 0, 160`) e sprite branco;
    - setas do controle movem o sprite;
