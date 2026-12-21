@@ -124,23 +124,24 @@ index 2393a0f2..69a03113 100644
  	</files>
  
 diff --git a/project/src/bindings/opengl/OpenGLBindings.cpp b/project/src/bindings/opengl/OpenGLBindings.cpp
-index 40a6bf67..2d8c7e46 100644
+index 40a6bf67..53fb16f7 100644
 --- a/project/src/bindings/opengl/OpenGLBindings.cpp
 +++ b/project/src/bindings/opengl/OpenGLBindings.cpp
-@@ -2,7 +2,12 @@
+@@ -2,7 +2,13 @@
  
  #include <hx/CFFIPrime.h>
  #include <map>
 +#ifndef LIME_PS4
  #include <SDL3/SDL.h>
 +#else
-+#include <orbis/Pigletv2VSH.h>
++// Only EGL is needed for eglGetProcAddress. Pigletv2VSH.h pulls in
++// GLES2/gl2ext.h, whose PFN* typedefs collide with glad's gles2.h.
 +#include <EGL/egl.h>
 +#endif
  #include <string>
  #include <system/CFFIPointer.h>
  #include <system/Mutex.h>
-@@ -2115,8 +2120,12 @@ namespace lime
+@@ -2115,8 +2121,12 @@ namespace lime
  #if defined(LIME_GLAD)
  
  #ifdef LIME_OPENGL_GLES2

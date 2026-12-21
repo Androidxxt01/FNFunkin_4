@@ -250,16 +250,21 @@ desenhe um sprite e o mova pelo controle. Áudio está fora deste ciclo.
    `PS4Application.cpp` inclui `<bindings/opengl/OpenGLBindings.h>`, que
    mora em `project/src`, não em `project/include`. A seção `ps4` do
    `Build.xml` agora adiciona `-I${NATIVE_TOOLKIT_PATH}/../src`.
-2. **Se o build voltar a estourar o tempo:** o que se sabe é que a
-   compilação terminou por volta dos 15 min e o job passou ~97 min sem
-   imprimir nada até o cancelamento. O `-verbose` do Lime esconde o
-   comando do linker (`runProcess` só imprime fora do verbose), então o CI
-   agora instala shims de `clang++`/`ld.lld` que registram início/fim de
-   cada processo em `$RUNNER_TEMP/ps4-shim.log`, roda o build dentro de
-   `timeout 200m` e imprime o log no fim. Objetos são cacheados
-   (`actions/cache` em `ps4/flixel/build/ps4/obj`) para as próximas
-   iterações só recompilarem o que mudou. `-O1` no lugar de `-O2` corta o
-   tempo de compilação sem afetar o demo.
+2. **O run `48411253870` respondeu o que era o silêncio de ~97 min:** o
+   build compilou por ~14 min, imprimiu o erro real e ficou parado até o
+   `timeout`. O `HXCPP_EXIT_ON_ERROR` que o Lime define (`""`) não mata o
+   processo neste Neko — `Tools.exit` roda na thread de compilação e a
+   thread principal continua esperando. Por isso o passo agora roda dentro
+   de `timeout 45m` e imprime o log dos shims no fim; um erro aparece em
+   ~15 min, não em 3 h.
+   O erro real era colisão de typedefs: `PS4Application.cpp` incluía
+   `OpenGLBindings.h` (que puxa `glad/gles2.h`) junto de
+   `<orbis/Pigletv2VSH.h>` (que puxa `GLES2/gl2ext.h`). Os `PFNGL*PROC` das
+   duas árvores têm assinaturas diferentes. `PS4Application.cpp` agora só
+   declara `lime::OpenGLBindings::Init()`, e o `OpenGLBindings.cpp` no
+   patch inclui apenas `<EGL/egl.h>` no PS4. Objetos são cacheados
+   (`actions/cache` em `ps4/flixel/build/ps4/obj`) e `-O1` substitui `-O2`
+   para acelerar as iterações.
 3. **Console:** com o PKG `ps4-haxe` gerado, instalar
    `IV0000-FNFN00002_00-HAXEPS4000000000.pkg` e conferir:
    - fundo azul (`0, 0, 160`) e sprite branco;

@@ -5,7 +5,6 @@
 #include <events/RenderEvent.h>
 #include <system/DisplayMode.h>
 #include <ui/Window.h>
-#include <bindings/opengl/OpenGLBindings.h>
 
 #include <orbis/libkernel.h>
 #include <orbis/Sysmodule.h>
@@ -20,6 +19,14 @@
 #include <cstring>
 
 namespace lime {
+
+// Declared here instead of including OpenGLBindings.h: that header pulls in
+// glad's gles2.h, whose PFN* typedefs collide with the toolchain's gl2ext.h.
+class OpenGLBindings
+{
+  public:
+	static bool Init();
+};
 
 static EGLDisplay s_display = EGL_NO_DISPLAY;
 static EGLSurface s_surface = EGL_NO_SURFACE;

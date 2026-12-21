@@ -183,9 +183,11 @@ jobs:
           export PATH="$shim:$PATH"
 
           # Keep the step below the job timeout so the shim log is always
-          # printed, even when the native build is the thing that stalls.
+          # printed. hxcpp's HXCPP_EXIT_ON_ERROR path does not actually kill
+          # the process on this Neko build, so a compile error otherwise sits
+          # silent until the job is cancelled.
           status=0
-          timeout --signal=INT 200m haxelib run lime build ps4 -verbose -nocffi || status=$?
+          timeout --signal=INT 45m haxelib run lime build ps4 -verbose -nocffi || status=$?
           echo "::group::ps4 build timings (tail)"
           grep -E "LD-START|LD-END|END [^0]| START .*(ExternalInterface|ImageDataUtil|PS4Application|DisplayMode|Bytes)" "$PS4_SHIM_LOG" | tail -n 60 || true
           tail -n 20 "$PS4_SHIM_LOG" || true
