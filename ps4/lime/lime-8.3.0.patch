@@ -184,7 +184,7 @@ index bb2b753..a69c8f6 100644
  	private static var lime_window_focus = CFFI.load("lime", "lime_window_focus", 1);
  	private static var lime_window_get_handle = CFFI.load("lime", "lime_window_get_handle", 1);
 diff --git a/src/lime/_internal/backend/native/NativeWindow.hx b/src/lime/_internal/backend/native/NativeWindow.hx
-index 97e3c69..cfc1b78 100644
+index 97e3c69..f28a20c 100644
 --- a/src/lime/_internal/backend/native/NativeWindow.hx
 +++ b/src/lime/_internal/backend/native/NativeWindow.hx
 @@ -9,6 +9,11 @@ import lime.graphics.Image;
@@ -206,7 +206,7 @@ index 97e3c69..cfc1b78 100644
 +		#if ps4
 +		// PS4 renders into a Cairo ARGB32 image surface and presents it through
 +		// SceVideoOut; there is no Piglet or EGL context on this path.
-+		var surface = CairoImageSurface.new(CairoFormat.ARGB32, parent.__width, parent.__height);
++		var surface = new CairoImageSurface(CairoFormat.ARGB32, parent.__width, parent.__height);
 +		var cairo = new Cairo(surface);
 +		#if (!macro && lime_cffi)
 +		NativeCFFI.lime_window_set_cairo_surface(handle, surface);

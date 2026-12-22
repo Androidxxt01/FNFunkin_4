@@ -767,3 +767,15 @@ os backbuffers 1920×1080 do `SceVideoOut`.
 4. Se o FPS estiver baixo, testar outra resolução de render (se o
    ambiente de launch permitir definir `FUNKIN_PS4_RENDER`, p.ex.
    `960x540`); o VideoOut continua em 1080p.
+
+### Correção pós-CI: construtor de `CairoImageSurface`
+
+O primeiro build da Fase A falhou no Haxe em
+`NativeWindow.hx:143` (`Cannot call constructor like this`): o patch chamava
+`CairoImageSurface.new(...)`, mas `CairoImageSurface` é um abstract com
+construtor declarado (`public function new(format, width, height):CairoSurface`)
+em `src/lime/graphics/cairo/CairoImageSurface.hx`; a chamada correta é
+`new CairoImageSurface(CairoFormat.ARGB32, parent.__width, parent.__height)`.
+Era o único uso de `.new(` no patch; `CairoImageSurface.create`/`fromImage`
+não servem aqui porque o buffer precisa ser alocado pelo próprio Cairo.
+`git apply --check --reverse` do patch continua OK.
