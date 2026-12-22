@@ -103,6 +103,17 @@ jobs:
           haxelib git hmm https://github.com/FunkinCrew/hmm funkin-patches
           haxelib run hmm install -q
 
+      - name: Patch OpenFL TextEngine for PS4
+        run: |
+          # OpenFL's TextEngine takes the `linux` branch on PS4 (the target
+          # defines `linux` for hxcpp) and launches `fc-match` through
+          # sys.io.Process when the first TextField is created (Flixel splash).
+          # The PS4 sandbox has no fontconfig and no working fork; with the
+          # `ps4` define the default fonts are registered through findFont()
+          # instead (Lime's font backend is stubbed on this target).
+          python3 "$GITHUB_WORKSPACE/ps4/openfl/patch_textengine.py" \
+            "$RUNNER_TEMP/ps4-deps/.haxelib"
+
       - name: Prepare pinned Lime PS4 backend
         run: |
           git init "$RUNNER_TEMP/lime"

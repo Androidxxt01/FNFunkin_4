@@ -11,9 +11,9 @@
 // logs every step through sceKernelDebugOutText. A crash handler is installed
 // from an ELF constructor so faults during static initialization are caught
 // too: signal, fault address, registers and the last milestone are written to
-// klog, then the shell is asked to close the app through
-// sceSystemServiceLoadExec("exit") (never libkernel_sys _exit, see
-// ps4ExitCleanly).
+// klog, then the shell is asked to close the app by its own app id through
+// sceSystemServiceKillApp (never libkernel_sys _exit, see ps4ExitCleanly;
+// LoadExec("exit") stays as the fallback).
 #include <app/Application.h>
 #include <events/ApplicationEvent.h>
 #include <events/KeyEvent.h>
@@ -100,6 +100,9 @@ static constexpr size_t kHandledSignalCount = sizeof(kHandledSignals) / sizeof(k
 static bool s_handlersInstalled = false;
 static int32_t s_altStackRc = 0;
 static int s_altStackErrno = 0;
+static int s_altStackFirstErrno = 0;
+static const char *s_altStackLayout = "none";
+static bool s_useAltStack = false;
 static int s_sigPipeRc = 0;
 static int s_sigPipeErrno = 0;
 static uint32_t s_sigActionFailedMask = 0;
@@ -197,6 +200,35 @@ static const char *signalName(int sig) {
   return "SIGUNKNOWN";
 }
 
+struct Ps4ExitRequest {
+  int32_t bigAppId;
+  int32_t miniAppId;
+  int32_t appId;
+  int32_t killRc;
+  int32_t loadExecRc;
+  bool usedLoadExec;
+};
+
+// Asks the shell to unload this app by its own app id. sceSystemServiceKillApp
+// is the normal close path (the shell terminates the title; no bogus program
+// is spawned). LoadExec("exit") stays only as a fallback for when the kill is
+// refused: the shell then logs "Exit spawn failed : 0x80aa001a ELF path=exit"
+// while it still unloads the app. Both requests are asynchronous, so callers
+// park after this and wait for the shell.
+static Ps4ExitRequest ps4RequestAppExit() {
+  Ps4ExitRequest result{-1, -1, -1, -1, 0, false};
+  result.bigAppId = sceSystemServiceGetAppIdOfBigApp();
+  result.miniAppId = sceSystemServiceGetAppIdOfMiniApp();
+  result.appId = result.bigAppId > 0 ? result.bigAppId : result.miniAppId;
+  if (result.appId > 0) {
+    result.killRc = sceSystemServiceKillApp((uint32_t)result.appId, -1, 0, 0);
+    if (result.killRc >= 0) return result;
+  }
+  result.usedLoadExec = true;
+  result.loadExecRc = sceSystemServiceLoadExec("exit", nullptr);
+  return result;
+}
+
 // Signal context: SIGSEGV/SIGBUS/SIGILL/SIGSYS/SIGABRT/SIGFPE. Writes one
 // self-contained block (header, GP registers, last milestone, exit path) and
 // hands the shutdown to the shell. Never returns.
@@ -291,7 +323,7 @@ static void ps4SignalHandler(int sig, siginfo_t *info, void *context) {
   sigAppendReg(&p, end, "cr2", cr2);
   sigAppend(&p, end, "\n[lime-ps4] SIGNAL last milestone: ");
   sigAppend(&p, end, milestone);
-  sigAppend(&p, end, "\n[lime-ps4] SIGNAL exit: sceSystemServiceLoadExec(\"exit\")\n");
+  sigAppend(&p, end, "\n");
   *p = '\0';
 
   sceKernelDebugOutText(0, line);
@@ -316,17 +348,30 @@ static void ps4SignalHandler(int sig, siginfo_t *info, void *context) {
     sceKernelDebugOutText(0, item);
   }
 
-  const int32_t rc = sceSystemServiceLoadExec("exit", nullptr);
-  if (rc != 0) {
-    char tail[128];
-    char *q = tail;
-    char *qend = tail + sizeof(tail) - 1;
-    sigAppend(&q, qend, "[lime-ps4] SIGNAL sceSystemServiceLoadExec returned 0x");
-    sigAppendHex(&q, qend, (uint32_t)rc);
-    sigAppend(&q, qend, "; parking\n");
-    *q = '\0';
-    sceKernelDebugOutText(0, tail);
+  const Ps4ExitRequest exit = ps4RequestAppExit();
+  char tail[256];
+  char *q = tail;
+  char *qend = tail + sizeof(tail) - 1;
+  sigAppend(&q, qend, "[lime-ps4] SIGNAL exit: ");
+  if (exit.appId > 0) {
+    sigAppend(&q, qend, "KillApp(appId=0x");
+    sigAppendHex(&q, qend, (uint32_t)exit.appId);
+    sigAppend(&q, qend, ", how=-1) -> 0x");
+    sigAppendHex(&q, qend, (uint32_t)exit.killRc);
+  } else {
+    sigAppend(&q, qend, "no appId (big=0x");
+    sigAppendHex(&q, qend, (uint32_t)exit.bigAppId);
+    sigAppend(&q, qend, " mini=0x");
+    sigAppendHex(&q, qend, (uint32_t)exit.miniAppId);
+    sigAppend(&q, qend, ")");
   }
+  if (exit.usedLoadExec) {
+    sigAppend(&q, qend, "; fallback LoadExec(\"exit\") -> 0x");
+    sigAppendHex(&q, qend, (uint32_t)exit.loadExecRc);
+  }
+  sigAppend(&q, qend, "; parking\n");
+  *q = '\0';
+  sceKernelDebugOutText(0, tail);
   for (;;) sceKernelUsleep(1000000u);
 }
 
@@ -348,19 +393,48 @@ static void ps4InstallSignalHandlers(bool quiet) {
     s_sigPipeRc = sigaction(SIGPIPE, &ignorePipe, nullptr);
     if (s_sigPipeRc != 0) s_sigPipeErrno = errno;
 
+    // The PS4 kernel is FreeBSD-derived and reads stack_t as
+    // {ss_sp, ss_size, ss_flags}. The OpenOrbis musl header declares
+    // {ss_sp, ss_flags, ss_size}, so the kernel saw size=0 at offset 8 and
+    // returned EINVAL (22). Try the header layout first, then the FreeBSD
+    // layout; if neither works, keep the handlers but drop SA_ONSTACK so
+    // crashes are still reported on the normal stack.
     stack_t stack{};
     stack.ss_sp = s_altStack;
     stack.ss_size = sizeof(s_altStack);
     stack.ss_flags = 0;
+    errno = 0;
     s_altStackRc = sigaltstack(&stack, nullptr);
-    if (s_altStackRc != 0) s_altStackErrno = errno;
+    if (s_altStackRc == 0) {
+      s_altStackLayout = "abi";
+      s_useAltStack = true;
+    } else {
+      s_altStackFirstErrno = errno;
+      struct FreeBsdStack {
+        void *ss_sp;
+        size_t ss_size;
+        int ss_flags;
+      } fbStack{};
+      fbStack.ss_sp = s_altStack;
+      fbStack.ss_size = sizeof(s_altStack);
+      fbStack.ss_flags = 0;
+      errno = 0;
+      s_altStackRc = sigaltstack(reinterpret_cast<const stack_t *>(&fbStack), nullptr);
+      if (s_altStackRc == 0) {
+        s_altStackLayout = "freebsd";
+        s_useAltStack = true;
+      } else {
+        s_altStackErrno = errno;
+        s_altStackLayout = "none";
+      }
+    }
 
     struct sigaction action{};
     // The toolchain header defines `sa_sigaction` as `__sa_handler.sa_sigaction`
     // but the union member is `__sa_sigaction`; name the member directly.
     action.__sa_handler.__sa_sigaction = ps4SignalHandler;
     sigemptyset(&action.sa_mask);
-    action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    action.sa_flags = SA_SIGINFO | (s_useAltStack ? SA_ONSTACK : 0);
     for (size_t i = 0; i < kHandledSignalCount; i++) {
       if (sigaction(kHandledSignals[i], &action, nullptr) != 0) {
         s_sigActionFailedMask |= (1u << i);
@@ -373,9 +447,11 @@ static void ps4InstallSignalHandlers(bool quiet) {
 
   ps4Log("[lime-ps4] SIGPIPE ignored: %s (%d, errno %d)\n",
          s_sigPipeRc == 0 ? "ok" : "failed", s_sigPipeRc, s_sigPipeErrno);
-  ps4Log("[lime-ps4] crash handlers: altstack %s (%d, errno %d), failed mask 0x%08x\n",
-         s_altStackRc == 0 ? "ok" : "failed", (int)s_altStackRc, s_altStackErrno,
-         s_sigActionFailedMask);
+  ps4Log("[lime-ps4] altstack: %s via %s layout (rc %d, errno %d; abi layout errno %d)\n",
+         s_useAltStack ? "ok" : "failed", s_altStackLayout, (int)s_altStackRc,
+         s_altStackErrno, s_altStackFirstErrno);
+  ps4Log("[lime-ps4] crash handlers: SA_ONSTACK %s, failed mask 0x%08x\n",
+         s_useAltStack ? "on" : "off", s_sigActionFailedMask);
   for (size_t i = 0; i < kHandledSignalCount; i++) {
     if (s_sigActionFailedMask & (1u << i)) {
       ps4Log("[lime-ps4] sigaction(%s) failed: errno %d\n", kHandledSignalNames[i],
@@ -390,20 +466,29 @@ __attribute__((constructor(101))) static void ps4InstallSignalHandlersEarly() {
 
 // Clean shutdown on retail. libkernel_sys's `_exit` stub ends in syscall 0
 // (nosys on PS4), so any exit() / _Exit() / return from main() dies with
-// SIGSYS and shows up as CE-34878-0. Hand the shutdown to the shell instead;
-// it closes the app asynchronously and never returns here.
+// SIGSYS and shows up as CE-34878-0. Ask the shell to unload the title by its
+// own app id through sceSystemServiceKillApp instead; LoadExec("exit") is only
+// the fallback when the kill is refused. The shell closes the app
+// asynchronously, so stay parked and never reach libkernel_sys's _exit stub.
 [[noreturn]] static void ps4ExitCleanly(int status) {
-  static bool exiting = false;
-  if (exiting) {
+  static int exiting = 0;
+  if (__atomic_exchange_n(&exiting, 1, __ATOMIC_ACQ_REL) != 0) {
     // Re-entered from within the teardown path: park instead of trapping.
     for (;;) sceKernelUsleep(1000000u);
   }
-  exiting = true;
-  ps4Log("[lime-ps4] exit(%d): sceSystemServiceLoadExec(\"exit\")\n", status);
-  int32_t rc = sceSystemServiceLoadExec("exit", nullptr);
-  // It should not return. If it does, the process still must not reach
-  // libkernel_sys's _exit stub, so stay parked until the shell reaps us.
-  ps4Log("[lime-ps4] sceSystemServiceLoadExec returned 0x%08x; parking\n", (uint32_t)rc);
+  const Ps4ExitRequest exit = ps4RequestAppExit();
+  if (exit.appId > 0) {
+    ps4Log("[lime-ps4] exit(%d): sceSystemServiceKillApp(appId=0x%08x, how=-1) -> 0x%08x\n",
+           status, (uint32_t)exit.appId, (uint32_t)exit.killRc);
+  } else {
+    ps4Log("[lime-ps4] exit(%d): no appId (big=0x%08x, mini=0x%08x)\n",
+           status, (uint32_t)exit.bigAppId, (uint32_t)exit.miniAppId);
+  }
+  if (exit.usedLoadExec) {
+    ps4Log("[lime-ps4] exit(%d): fallback sceSystemServiceLoadExec(\"exit\") -> 0x%08x\n",
+           status, (uint32_t)exit.loadExecRc);
+  }
+  ps4Log("[lime-ps4] exit: waiting for the shell to unload the app; parking\n");
   for (;;) sceKernelUsleep(1000000u);
 }
 
@@ -1008,10 +1093,68 @@ Window *MakeWindow(Application *app, int w, int h, int flags, const char *) {
 // libc.a leaves `_exit` undefined, so the linker binds it to libkernel_sys,
 // whose retail stub ends in syscall 0. Defining `_exit` in the executable
 // interposes that import for libc.a and the hxcpp runtime alike, routing
-// every exit path through the system service.
+// every exit path through the shell shutdown request.
 extern "C" _Noreturn void _exit(int status) {
   lime::ps4ExitCleanly(status);
 }
+
+// --- process entry and process spawning -------------------------------------
+// crt1.o takes `main` through the GOT, so --wrap=main routes the C runtime
+// entry point here. hxcpp's generated main stores argc/argv into
+// _hxcpp_argc/_hxcpp_argv and Sys.args() walks argv[1..argc-1]: forcing
+// argc=1 with argv={"eboot.bin", NULL} makes Sys.args() return an empty list
+// regardless of the process argument block the PS4 kernel passed in. Log the
+// received values first; the crash handler covers a bad pointer there.
+//
+// fork() on PS4 behaves as a child returning 0 (rfork/rfork_thread), which
+// sent hxcpp's Process.cpp into its child branch: execvp failed, it printed
+// "Command not found : f" (wchar_t width mismatch) and called exit(1). Refuse
+// fork() with ENOSYS so callers get -1/null and the hxcpp runtime never takes
+// that branch.
+static char s_ps4Arg0[] = "eboot.bin";
+static char *s_ps4Argv[] = {s_ps4Arg0, nullptr};
+
+extern "C" {
+
+int __real_main(int argc, char **argv);
+
+int __wrap_main(int argc, char **argv) {
+  char firstArg[96];
+  firstArg[0] = '\0';
+  if (argv != nullptr && argc > 0 && argv[0] != nullptr) {
+    size_t n = 0;
+    while (n + 1 < sizeof(firstArg) && argv[0][n] != '\0') {
+      firstArg[n] = argv[0][n];
+      n++;
+    }
+    firstArg[n] = '\0';
+  }
+  lime::ps4Log("[lime-ps4] main: received argc=%d argv=%p argv[0]=\"%s\"\n",
+              argc, (void *)argv, firstArg);
+  if (argv != nullptr && argc > 0) {
+    const int limit = argc > 8 ? 8 : argc;
+    for (int i = 0; i < limit; i++) {
+      if (argv[i] == nullptr) {
+        lime::ps4Log("[lime-ps4] main: received argv[%d]=NULL\n", i);
+      } else {
+        lime::ps4Log("[lime-ps4] main: received argv[%d]=\"%.96s\"\n", i, argv[i]);
+      }
+    }
+  }
+  lime::ps4Milestone("main: crt argc=%d argv[0]=\"%.64s\" -> forced argc=1", argc, firstArg);
+  return __real_main(1, s_ps4Argv);
+}
+
+pid_t __wrap_fork(void) {
+  static int logged = 0;
+  if (__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED) == 0) {
+    lime::ps4Log("[lime-ps4] fork() refused on PS4 (errno ENOSYS)\n");
+  }
+  errno = ENOSYS;
+  return -1;
+}
+
+} // extern "C"
 
 // --- stdio redirection -------------------------------------------------------
 // Haxe's trace() ends up in hxcpp's __trace(), which calls printf() and then

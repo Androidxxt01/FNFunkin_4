@@ -1156,3 +1156,124 @@ tem o mesmo formato com `fputs_unlocked`.
 - No console: próximo teste é instalar o PKG do próximo CI e conferir
   que o app passa da `Cairo surface` e imprime `SIGPIPE ignored: ok`,
   `first frame start/end` e `first present`.
+
+## Crash `Command not found : f` e saída limpa (2026-12-22)
+
+### Causa raiz
+
+O `klog-app.txt` da última execução mostra a sequência:
+
+```
+[lime-ps4] milestone: Cairo surface 1280x720 stride 5120 -> output 1920x1080
+Command not found : f
+[lime-ps4] exit(1): sceSystemServiceLoadExec("exit")
+```
+
+`Command not found : %S` vem de `Process.cpp:314` do hxcpp
+(`hx/libs/std/Process.cpp`, `_hx_std_process_run`), não do código do Lime:
+
+1. `FlxSplash.create()` cria o primeiro `TextField`; o OpenFL chama
+   `TextEngine.getDefaultFont()`.
+2. Como o target PS4 também define `linux` (exigido pelo hxcpp), o OpenFL
+   entra no branch `#elseif linux` de `openfl/text/_internal/TextEngine.hx`
+   (linhas 438–456) e executa `new Process("fc-match", ["sans", "-f%{file}"])`
+   para `_sans`, `_serif` e `_typewriter`.
+3. No PS4 o `fork` da libc (`fork.lo` → `rfork` → `rfork_thread`) retorna 0
+   como se fosse o processo filho. O `Process.cpp` entra no branch filho,
+   `execvp("fc-match")` falha (não existe fontconfig no sandbox) e ele
+   imprime `Command not found : f` e chama `exit(1)`.
+4. O `%S` (wide string) imprime só `f` porque a libc do PS4 é C com
+   `wchar_t` de 2 bytes, enquanto o C++ do hxcpp é compilado com o
+   `wchar_t` builtin de 4 bytes do clang: o `cmd.wchar_str()` é lido com o
+   passo errado e para no primeiro byte nulo.
+5. O `exit(1)` cai em `_exit` → `sceSystemServiceLoadExec("exit")`. O shell
+   até descarrega o app (`Kill for LoadExec(0x47)`, `NOTE_EXIT`), mas depois
+   tenta iniciar `"exit"` como se fosse um ELF e registra
+   `[AppMgr] Exit spawn failed : 0x80aa001a ELF path=exit`. O `0x80aa001a`
+   é erro de spawn do shell, não retorno para o nosso processo.
+
+### Correções
+
+- **`main` e `argv`** (`ps4/haxe/toolchain/ps4-toolchain.xml` +
+  `ps4/lime/PS4Application.cpp`):
+  - flag `--wrap=main` no linker;
+  - `__wrap_main` registra no klog o `argc`, o ponteiro `argv` e os
+    primeiros até 8 argumentos recebidos do crt (`main: received argc=...
+    argv=... argv[0]="..."`), grava o milestone
+    `main: crt argc=... argv[0]="..." -> forced argc=1` e chama
+    `__real_main(1, {"eboot.bin", NULL})`;
+  - o `main` gerado pelo hxcpp guarda `_hxcpp_argc=1` e
+    `_hxcpp_argv={"eboot.bin", NULL}`; `Sys.args()` itera
+    `for(i = 1; i < argc; i++)`, então retorna lista vazia;
+  - validado localmente com `ld.lld` + `crt1.o` do toolchain:
+    `_start_ps4_c` passa `__wrap_main` para `__libc_start_main` e o símbolo
+    `main` real continua no ELF para `__real_main`.
+- **`fork` e `fc-match`**:
+  - flag `--wrap=fork`; `__wrap_fork` devolve `-1` com `errno=ENOSYS` e loga
+    uma vez `fork() refused on PS4 (errno ENOSYS)`. O branch filho do
+    `Process.cpp` não roda mais; chamadas a `new Process` retornam handle
+    nulo (e `Process.hx` do Haxe lança `Eof`/erro em vez de `exit(1)`).
+  - `ps4/openfl/patch_textengine.py`, rodado pelo workflow depois de
+    `hmm install` em `$RUNNER_TEMP/ps4-deps/.haxelib`: insere `#if ps4` no
+    branch `#elseif linux` do `TextEngine.hx` registrando os defaults via
+    `findFont("Noto Sans Regular")`, `findFont("Noto Serif Regular")` e
+    `findFont("Noto Mono")` (mesmo caminho do branch `#else`). Com
+    `PS4Font.cpp` stubado, `lime_font_load_file()` retorna nulo sem abrir
+    arquivo nem criar processo; `findFont`, `DefaultFontSet`,
+    `getFontInstance` e `getFormatHeight` toleram `Font` nulo. O script é
+    idempotente, procura o `TextEngine.hx` recursivamente e falha com erro
+    se o bloco âncora não existir.
+- **`sigaltstack` errno 22** (`ps4/lime/PS4Application.cpp`):
+  - o kernel PS4 (FreeBSD) lê `stack_t` como `{ss_sp, ss_size, ss_flags}`,
+    mas o header musl do OpenOrbis declara `{ss_sp, ss_flags, ss_size}`;
+    o kernel lia `size` no offset 8 (que era `ss_flags=0`) e retornava
+    `EINVAL`;
+  - agora tenta primeiro o layout do header; se falhar, tenta o layout
+    FreeBSD `{void *ss_sp; size_t ss_size; int ss_flags;}`; se ambos
+    falharem, instala os handlers sem `SA_ONSTACK`;
+  - log: `altstack: ok via freebsd layout (rc 0, errno 0; abi layout errno
+    22)` e `crash handlers: SA_ONSTACK on, failed mask 0x00000000` (ou
+    `off` se caiu no fallback).
+- **saída limpa**:
+  - `ps4RequestAppExit()` obtém `sceSystemServiceGetAppIdOfBigApp()` (com
+    fallback para `sceSystemServiceGetAppIdOfMiniApp()`) e chama
+    `sceSystemServiceKillApp(appId, -1, 0, 0)`; só usa
+    `sceSystemServiceLoadExec("exit", NULL)` se não houver appId ou se o
+    `KillApp` retornar negativo;
+  - `ps4ExitCleanly` e o handler de sinal passam pelo mesmo helper; o log
+    mostra `exit(0): sceSystemServiceKillApp(appId=0x..., how=-1) -> 0x...`
+    e, se houver fallback, `fallback sceSystemServiceLoadExec("exit") -> ...`;
+  - depois parqueia em `sceKernelUsleep`, sem retornar para o stub `_exit`.
+
+### Verificação local (sem console)
+
+- `PS4Application.cpp` compila sem warnings/erros com as flags PS4.
+- `llvm-nm` no objeto: `__wrap_main`, `__wrap_fork` e `_exit` definidos;
+  `__real_main`, `sceSystemServiceKillApp`, `sceSystemServiceGetAppIdOfBigApp`,
+  `sceSystemServiceGetAppIdOfMiniApp` e `sceSystemServiceLoadExec`
+  indefinidos.
+- `libSceSystemService.so` exporta `sceSystemServiceKillApp` (`0x219a`),
+  `GetAppIdOfBigApp` (`0x20c8`), `GetAppIdOfMiniApp` (`0x20d2`) e `LoadExec`
+  (`0x21e0`).
+- `patch_textengine.py` testado sobre uma cópia do
+  `openfl/text/_internal/TextEngine.hx`: patch aplicado uma vez e segunda
+  execução reporta `already patched`.
+- Link de teste com `ld.lld`, `link.x`, `crt1.o` e `--wrap=main`: o
+  `_start_ps4_c` chama `__wrap_main` e o `main` do hxcpp permanece no ELF.
+
+### Próximo teste no console
+
+1. Baixar o PKG do próximo CI e instalar.
+2. Conferir no klog:
+   - `[lime-ps4] main: received argc=... argv=... argv[0]="..."`
+   - `[lime-ps4] milestone: main: crt argc=... argv[0]="..." -> forced argc=1`
+   - `[lime-ps4] altstack: ok via ... layout` e `SA_ONSTACK on`
+   - `[lime-ps4] fork() refused on PS4 (errno ENOSYS)` (só se algo tentar
+     criar processo; o esperado é nem aparecer, por causa do patch do
+     `TextEngine`)
+   - ausência de `Command not found : f`
+   - `first frame start/end` e `first present`
+3. Sair pelo Options (ou provocar erro) e confirmar no klog
+   `exit(0): sceSystemServiceKillApp(appId=0x..., how=-1) -> 0x0` (ou pelo
+   menos outro retorno, sem `[AppMgr] Exit spawn failed ... ELF path=exit`),
+   com o shell voltando à UI sem `CE-34878-0`.

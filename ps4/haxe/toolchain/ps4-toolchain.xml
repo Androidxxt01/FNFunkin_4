@@ -63,6 +63,11 @@
   <flag value="--wrap=putchar" />
   <flag value="--wrap=fwrite" />
   <flag value="--wrap=perror" />
+  <!-- __wrap_main forces argc=1 / argv={"eboot.bin", NULL} into hxcpp (so
+       Sys.args() is empty) and logs the received args; __wrap_fork refuses
+       process creation so hxcpp's Process child branch never runs. -->
+  <flag value="--wrap=main" />
+  <flag value="--wrap=fork" />
   <flag value="-L${OO_PS4_TOOLCHAIN}/lib" />
   <lib name="-lc" />
   <lib name="-lkernel" />
