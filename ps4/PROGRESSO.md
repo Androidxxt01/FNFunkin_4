@@ -1011,3 +1011,66 @@ mostra o app morrendo logo depois de
 - `llvm-objdump`/`llvm-readelf` no artifact `50947437569` e no artifact
   `50941669521`: imports e endereços conferidos.
 - Sem alteração no patch do Lime; falta o teste no console com o PKG novo.
+
+## Crash SIGPIPE depois da Cairo surface (escrita em stderr)
+
+O klog do build `7dd752f7a` passa por
+`[lime-ps4] milestone: Cairo surface 1280x720 stride 5120 -> output 1920x1080`
+e cai logo em seguida em `SIGPIPE` (sinal 13), com `rip=0x80000348c`
+(stub de `write` em `libkernel_sys`), `rdi=2` (fd 2, `stderr`), `rsi` no
+stack e `r14=0x20`.
+
+### Causa
+
+- No sandbox do PS4 ninguém lê fd 1/2. Qualquer `write()` em `stdout` ou
+  `stderr` vira `EPIPE` e o kernel levanta `SIGPIPE`, cuja ação padrão
+  mata o processo.
+- O `ps4Log()` escrevia a mesma linha em `sceKernelDebugOutText` **e** em
+  `stderr` (`fputs`/`fflush(stderr)`); o `ps4Fatal()` fazia o mesmo, e os
+  caminhos de saída ainda chamavam `fflush(nullptr)`, que descarrega todos
+  os streams.
+- O `trace()` do Haxe também termina em `printf` + `fflush(stdout)`:
+  `__trace`/`__hxcpp_print_string` usam `PRINTF`, definido como `printf`
+  em `hx/StdLibs.cpp` (o define de Android só vale com `HX_ANDROID`), e
+  caminhos de erro do hxcpp chamam `fprintf(stderr, ...)` (`CFFI.cpp`,
+  `Lib.cpp`).
+
+### Correção (`ps4/lime/PS4Application.cpp`)
+
+- `ps4Log()` e `ps4Fatal()` agora escrevem só em
+  `sceKernelDebugOutText(0, ...)`; `fputs(stderr)`, `fflush(stderr)` e
+  `fflush(nullptr)` foram removidos dos caminhos de log e de saída.
+- `SIGPIPE` é ignorado no mesmo constructor (101) que instala os handlers
+  (`sigaction(SIGPIPE, SIG_IGN)`), antes de qualquer escrita. O status
+  aparece como `[lime-ps4] SIGPIPE ignored: ok (0, errno 0)` quando o
+  `CreateApplication()` reimprime o estado. Qualquer `write()` perdido em
+  fd 1/2 vira `EPIPE` e o app continua.
+- As funções públicas de stdio são definidas no fim do arquivo
+  (`printf`, `vprintf`, `fprintf`, `vfprintf`, `fputs`, `puts`, `fputc`,
+  `putchar`, `fwrite`, `perror`) e mandam tudo para
+  `sceKernelDebugOutText`. A `libc.a` do OpenOrbis guarda uma função por
+  objeto (`printf.lo`, `fputs.lo`, ...), então o linker não puxa mais os
+  objetos da libc: as chamadas do hxcpp caem nessas definições.
+  `snprintf`/`vsnprintf` continuam da libc (usados pelo próprio log).
+- Handler de sinal ganhou varredura de stack: imprime os primeiros 24
+  qwords a partir de `rsp`, um por linha
+  (`[lime-ps4] SIGNAL stack rsp+0x00: 0x...`), marcando com `<eboot>`
+  os valores dentro de `0x400000..0x161c000` para colar direto no
+  `llvm-symbolizer`. `rsp` fora de `0x10000..0x800000000000` imprime
+  zeros em vez de ler memória inválida.
+- Milestones novos em volta do primeiro `RenderEvent::Dispatch` no
+  `Update()`: `first frame start: Stage render` e
+  `first frame end: Stage render` (resetados quando uma surface nova é
+  registrada). O milestone do `ContextFlip` passou a se chamar
+  `first present: Cairo surface ...`.
+
+### Verificação local (sem console)
+
+- `clang++ --target=x86_64-pc-freebsd12-elf -fsyntax-only -Wall -Wextra`
+  com as flags do build PS4: OK em `PS4Application.cpp`, sem warnings.
+- Sem mudança no patch do Lime: o workflow copia
+  `ps4/lime/PS4Application.cpp` por cima do checkout já patchado.
+- Falta o teste no console: o próximo klog deve mostrar
+  `SIGPIPE ignored: ok`, `milestone: first frame start: Stage render`,
+  `milestone: first frame end: Stage render`, `milestone: first present:
+  Cairo surface ...` e depois `milestone: loop: frame ...`.

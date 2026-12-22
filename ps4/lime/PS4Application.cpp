@@ -51,6 +51,9 @@ static constexpr uint64_t kHeartbeatIntervalUs = 1000000; // milestone every 1 s
 static constexpr uint64_t kFlipTimeoutUs = 5000000;     // give up waiting for a flip after 5 s
 static constexpr int kMilestoneSize = 192;
 static constexpr size_t kAltStackSize = 64 * 1024;
+static constexpr uint64_t kEbootBase = 0x400000ull;   // eboot PT_LOAD start
+static constexpr uint64_t kEbootEnd = 0x161c000ull;   // end of the eboot image
+static constexpr int kStackScanWords = 24;
 
 static int s_video = -1;
 static OrbisKernelEqueue s_flipQueue = 0;
@@ -78,6 +81,8 @@ static uint64_t s_totalFrames = 0;
 static uint64_t s_lastHeartbeatUs = 0;
 
 static bool s_firstFrameLogged = false;
+static bool s_firstRenderStartLogged = false;
+static bool s_firstRenderEndLogged = false;
 static bool s_badSurfaceLogged = false;
 
 // Last milestone, kept in two buffers so the signal handler always reads a
@@ -95,6 +100,8 @@ static constexpr size_t kHandledSignalCount = sizeof(kHandledSignals) / sizeof(k
 static bool s_handlersInstalled = false;
 static int32_t s_altStackRc = 0;
 static int s_altStackErrno = 0;
+static int s_sigPipeRc = 0;
+static int s_sigPipeErrno = 0;
 static uint32_t s_sigActionFailedMask = 0;
 static int s_sigActionErrno[kHandledSignalCount] = {0};
 static uint8_t s_altStack[kAltStackSize] __attribute__((aligned(16)));
@@ -104,8 +111,11 @@ static void ps4Log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void ps4Milestone(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void ps4InstallSignalHandlers(bool quiet);
 
-// Writes to the kernel debug sink (klog) and stderr so the line shows up
-// regardless of which capture the console exposes.
+// Writes to the kernel debug sink (klog) only. Nothing goes to stdout or
+// stderr: the PS4 sandbox has no reader on fd 1/2, so a write there fails with
+// EPIPE and raised SIGPIPE, which killed the app right after the Cairo surface
+// was created. SIGPIPE is also ignored in ps4InstallSignalHandlers, and the
+// stdio entry points at the end of this file redirect Haxe/hxcpp output here.
 static void ps4Log(const char *fmt, ...) {
   char line[512];
   va_list args;
@@ -114,10 +124,6 @@ static void ps4Log(const char *fmt, ...) {
   va_end(args);
   if (len <= 0) return;
   sceKernelDebugOutText(0, line);
-  if (stderr != nullptr) {
-    fputs(line, stderr);
-    fflush(stderr);
-  }
 }
 
 // Records the last completed initialization/loop step. The signal handler
@@ -290,6 +296,26 @@ static void ps4SignalHandler(int sig, siginfo_t *info, void *context) {
 
   sceKernelDebugOutText(0, line);
 
+  // Raw stack scan: the first 24 qwords at rsp, one line each. Values inside
+  // the eboot image (0x400000-0x161c000) are tagged <eboot> so the log can be
+  // fed to llvm-symbolizer without filtering by hand.
+  const bool stackReadable = rsp >= 0x10000ull && rsp < 0x800000000000ull;
+  const uint64_t *stack = (const uint64_t *)(uintptr_t)rsp;
+  for (int i = 0; i < kStackScanWords; i++) {
+    char item[160];
+    char *q = item;
+    char *qend = item + sizeof(item) - 1;
+    sigAppend(&q, qend, "[lime-ps4] SIGNAL stack rsp+0x");
+    sigAppendHex(&q, qend, (uint64_t)(i * 8));
+    sigAppend(&q, qend, ": 0x");
+    const uint64_t value = stackReadable ? stack[i] : 0;
+    sigAppendHex(&q, qend, value);
+    if (value >= kEbootBase && value < kEbootEnd) sigAppend(&q, qend, " <eboot>");
+    sigAppend(&q, qend, "\n");
+    *q = '\0';
+    sceKernelDebugOutText(0, item);
+  }
+
   const int32_t rc = sceSystemServiceLoadExec("exit", nullptr);
   if (rc != 0) {
     char tail[128];
@@ -309,6 +335,18 @@ static void ps4SignalHandler(int sig, siginfo_t *info, void *context) {
 static void ps4InstallSignalHandlers(bool quiet) {
   if (!s_handlersInstalled) {
     s_handlersInstalled = true;
+
+    // fd 1 and fd 2 have no reader inside the PS4 sandbox. Any write() there
+    // raises SIGPIPE, whose default action terminates the process; ignoring
+    // it turns those writes into a harmless EPIPE.
+    struct sigaction ignorePipe{};
+    // Public `sa_handler` macro expands to `__sa_handler.sa_handler`, which is
+    // the working spelling for this header (only sa_sigaction is broken).
+    ignorePipe.sa_handler = SIG_IGN;
+    sigemptyset(&ignorePipe.sa_mask);
+    ignorePipe.sa_flags = 0;
+    s_sigPipeRc = sigaction(SIGPIPE, &ignorePipe, nullptr);
+    if (s_sigPipeRc != 0) s_sigPipeErrno = errno;
 
     stack_t stack{};
     stack.ss_sp = s_altStack;
@@ -333,6 +371,8 @@ static void ps4InstallSignalHandlers(bool quiet) {
 
   if (quiet) return;
 
+  ps4Log("[lime-ps4] SIGPIPE ignored: %s (%d, errno %d)\n",
+         s_sigPipeRc == 0 ? "ok" : "failed", s_sigPipeRc, s_sigPipeErrno);
   ps4Log("[lime-ps4] crash handlers: altstack %s (%d, errno %d), failed mask 0x%08x\n",
          s_altStackRc == 0 ? "ok" : "failed", (int)s_altStackRc, s_altStackErrno,
          s_sigActionFailedMask);
@@ -360,12 +400,10 @@ __attribute__((constructor(101))) static void ps4InstallSignalHandlersEarly() {
   }
   exiting = true;
   ps4Log("[lime-ps4] exit(%d): sceSystemServiceLoadExec(\"exit\")\n", status);
-  fflush(nullptr);
   int32_t rc = sceSystemServiceLoadExec("exit", nullptr);
   // It should not return. If it does, the process still must not reach
   // libkernel_sys's _exit stub, so stay parked until the shell reaps us.
   ps4Log("[lime-ps4] sceSystemServiceLoadExec returned 0x%08x; parking\n", (uint32_t)rc);
-  fflush(nullptr);
   for (;;) sceKernelUsleep(1000000u);
 }
 
@@ -377,12 +415,7 @@ __attribute__((constructor(101))) static void ps4InstallSignalHandlersEarly() {
   va_end(args);
   if (len > 0) {
     sceKernelDebugOutText(0, line);
-    if (stderr != nullptr) {
-      fputs(line, stderr);
-      fflush(stderr);
-    }
   }
-  fflush(nullptr);
   ps4ExitCleanly(1);
 }
 
@@ -631,7 +664,7 @@ public:
 
     if (!s_firstFrameLogged) {
       s_firstFrameLogged = true;
-      ps4Milestone("first frame: surface %dx%d stride %d -> output %dx%d",
+      ps4Milestone("first present: Cairo surface %dx%d stride %d -> output %dx%d",
                    sw, sh, sstride, kOutputWidth, kOutputHeight);
     }
 
@@ -707,6 +740,8 @@ public:
     m_mappedHeight = -1;
     s_badSurfaceLogged = false;
     s_firstFrameLogged = false;
+    s_firstRenderStartLogged = false;
+    s_firstRenderEndLogged = false;
     if (surface == nullptr) {
       ps4Milestone("Cairo surface cleared");
       return;
@@ -828,9 +863,17 @@ public:
     pollPad();
 
     const uint64_t renderStart = sceKernelGetProcessTime();
+    if (!s_firstRenderStartLogged) {
+      s_firstRenderStartLogged = true;
+      ps4Milestone("first frame start: Stage render");
+    }
     RenderEvent render{};
     render.type = RENDER;
     RenderEvent::Dispatch(&render);
+    if (!s_firstRenderEndLogged) {
+      s_firstRenderEndLogged = true;
+      ps4Milestone("first frame end: Stage render");
+    }
     const uint64_t renderEnd = sceKernelGetProcessTime();
 
     const uint64_t elapsed = renderEnd - start;
@@ -969,3 +1012,110 @@ Window *MakeWindow(Application *app, int w, int h, int flags, const char *) {
 extern "C" _Noreturn void _exit(int status) {
   lime::ps4ExitCleanly(status);
 }
+
+// --- stdio redirection -------------------------------------------------------
+// Haxe's trace() ends up in hxcpp's __trace(), which calls printf() and then
+// fflush(stdout) on this target, and hxcpp's error paths call fprintf(stderr,
+// ...). fd 1 and fd 2 have no reader inside the PS4 sandbox, so those writes
+// fail with EPIPE (and raised SIGPIPE before it was ignored). libc.a keeps one
+// object per function, so defining the public stdio entry points here stops
+// the linker from pulling printf.lo/fputs.lo/... and sends every line to the
+// kernel debug sink instead. snprintf/vsnprintf are untouched: this file's
+// logging depends on them.
+extern "C" {
+
+static int ps4DebugWrite(const char *text, int length) {
+  if (text == nullptr || length <= 0) return 0;
+  char chunk[1000];
+  int offset = 0;
+  while (offset < length) {
+    int take = length - offset;
+    if (take > (int)sizeof(chunk) - 1) take = (int)sizeof(chunk) - 1;
+    memcpy(chunk, text + offset, (size_t)take);
+    chunk[take] = '\0';
+    sceKernelDebugOutText(0, chunk);
+    offset += take;
+  }
+  return length;
+}
+
+static int ps4DebugV(const char *fmt, va_list args) {
+  if (fmt == nullptr) return 0;
+  char buffer[1024];
+  const int length = vsnprintf(buffer, sizeof(buffer), fmt, args);
+  if (length <= 0) return length;
+  const int clamped = length < (int)sizeof(buffer) ? length : (int)sizeof(buffer) - 1;
+  return ps4DebugWrite(buffer, clamped);
+}
+
+int printf(const char *fmt, ...) {
+  va_list args;
+  va_start(args, fmt);
+  const int length = ps4DebugV(fmt, args);
+  va_end(args);
+  return length;
+}
+
+int vprintf(const char *fmt, va_list args) { return ps4DebugV(fmt, args); }
+
+int fprintf(FILE *stream, const char *fmt, ...) {
+  (void)stream;
+  va_list args;
+  va_start(args, fmt);
+  const int length = ps4DebugV(fmt, args);
+  va_end(args);
+  return length;
+}
+
+int vfprintf(FILE *stream, const char *fmt, va_list args) {
+  (void)stream;
+  return ps4DebugV(fmt, args);
+}
+
+int fputs(const char *text, FILE *stream) {
+  (void)stream;
+  if (text == nullptr) return 0;
+  size_t length = 0;
+  while (text[length] != '\0') length++;
+  return ps4DebugWrite(text, (int)length);
+}
+
+int puts(const char *text) {
+  if (text == nullptr) return 0;
+  size_t length = 0;
+  while (text[length] != '\0') length++;
+  ps4DebugWrite(text, (int)length);
+  ps4DebugWrite("\n", 1);
+  return (int)length + 1;
+}
+
+int fputc(int c, FILE *stream) {
+  (void)stream;
+  const char text[2] = {(char)c, '\0'};
+  ps4DebugWrite(text, 1);
+  return (unsigned char)c;
+}
+
+int putchar(int c) { return fputc(c, nullptr); }
+
+size_t fwrite(const void *ptr, size_t size, size_t count, FILE *stream) {
+  (void)stream;
+  if (ptr == nullptr || size == 0 || count == 0) return 0;
+  size_t bytes = size * count;
+  const int length = bytes > 0x7fffffffu ? 0x7fffffff : (int)bytes;
+  return ps4DebugWrite((const char *)ptr, length) > 0 ? bytes / size : 0;
+}
+
+void perror(const char *prefix) {
+  if (prefix != nullptr && prefix[0] != '\0') {
+    ps4DebugWrite(prefix, (int)strlen(prefix));
+    ps4DebugWrite(": ", 2);
+  }
+  const char *message = strerror(errno);
+  if (message != nullptr) {
+    ps4DebugWrite(message, (int)strlen(message));
+    ps4DebugWrite("\n", 1);
+  }
+}
+
+} // extern "C"
