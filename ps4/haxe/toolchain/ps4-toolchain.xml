@@ -49,6 +49,20 @@
   <flag value="--script" />
   <flag value="${OO_PS4_TOOLCHAIN}/link.x" />
   <flag value="--eh-frame-hdr" />
+  <!-- Route stdout/stderr writers to PS4Application.cpp's __wrap_* functions
+       (sceKernelDebugOutText) without defining libc symbols in the executable:
+       a strong fwrite/printf there collides with libc.a members that also
+       export weak aliases (fwrite_unlocked, fputs_unlocked, __fwritex). -->
+  <flag value="--wrap=printf" />
+  <flag value="--wrap=vprintf" />
+  <flag value="--wrap=fprintf" />
+  <flag value="--wrap=vfprintf" />
+  <flag value="--wrap=fputs" />
+  <flag value="--wrap=puts" />
+  <flag value="--wrap=fputc" />
+  <flag value="--wrap=putchar" />
+  <flag value="--wrap=fwrite" />
+  <flag value="--wrap=perror" />
   <flag value="-L${OO_PS4_TOOLCHAIN}/lib" />
   <lib name="-lc" />
   <lib name="-lkernel" />

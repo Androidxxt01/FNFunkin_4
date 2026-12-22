@@ -1017,12 +1017,23 @@ extern "C" _Noreturn void _exit(int status) {
 // Haxe's trace() ends up in hxcpp's __trace(), which calls printf() and then
 // fflush(stdout) on this target, and hxcpp's error paths call fprintf(stderr,
 // ...). fd 1 and fd 2 have no reader inside the PS4 sandbox, so those writes
-// fail with EPIPE (and raised SIGPIPE before it was ignored). libc.a keeps one
-// object per function, so defining the public stdio entry points here stops
-// the linker from pulling printf.lo/fputs.lo/... and sends every line to the
-// kernel debug sink instead. snprintf/vsnprintf are untouched: this file's
-// logging depends on them.
+// fail with EPIPE (and raised SIGPIPE before it was ignored).
+//
+// Do NOT define the libc names directly: libc.a members export extra aliases
+// next to the public symbol (fwrite.lo has fwrite, weak fwrite_unlocked and
+// __fwritex; fputs.lo has fputs and weak fputs_unlocked). A strong definition
+// here collides with whichever alias pulls the member in. Instead the link
+// passes --wrap=<name> for each function (ps4/haxe/toolchain/ps4-toolchain.xml)
+// and these __wrap_<name> definitions receive every call. snprintf/vsnprintf
+// are untouched: this file's logging depends on them.
 extern "C" {
+
+// Provided by the linker: --wrap=X turns every reference to __real_X into the
+// original libc/libc++ definition of X.
+int __real_vfprintf(FILE *stream, const char *fmt, va_list args);
+int __real_fputs(const char *text, FILE *stream);
+int __real_fputc(int c, FILE *stream);
+size_t __real_fwrite(const void *ptr, size_t size, size_t count, FILE *stream);
 
 static int ps4DebugWrite(const char *text, int length) {
   if (text == nullptr || length <= 0) return 0;
@@ -1048,7 +1059,18 @@ static int ps4DebugV(const char *fmt, va_list args) {
   return ps4DebugWrite(buffer, clamped);
 }
 
-int printf(const char *fmt, ...) {
+// Only stdout/stderr are dead in the sandbox. A real file stream (Lime's
+// File::Write uses fwrite, libc++ streams may pass any FILE*) must keep going
+// to libc through __real_*; the console streams are the ones redirected to
+// klog. This check also keeps musl's vsnprintf safe: it implements formatting
+// by calling vfprintf() on a stack FILE* whose write callback fills the user
+// buffer, so that stream fails the check and reaches __real_vfprintf instead
+// of recursing back into ps4DebugV.
+static bool ps4IsConsoleStream(FILE *stream) {
+  return stream != nullptr && (stream == stdout || stream == stderr);
+}
+
+int __wrap_printf(const char *fmt, ...) {
   va_list args;
   va_start(args, fmt);
   const int length = ps4DebugV(fmt, args);
@@ -1056,31 +1078,35 @@ int printf(const char *fmt, ...) {
   return length;
 }
 
-int vprintf(const char *fmt, va_list args) { return ps4DebugV(fmt, args); }
+int __wrap_vprintf(const char *fmt, va_list args) { return ps4DebugV(fmt, args); }
 
-int fprintf(FILE *stream, const char *fmt, ...) {
-  (void)stream;
+int __wrap_fprintf(FILE *stream, const char *fmt, ...) {
   va_list args;
   va_start(args, fmt);
-  const int length = ps4DebugV(fmt, args);
+  int length;
+  if (ps4IsConsoleStream(stream)) {
+    length = ps4DebugV(fmt, args);
+  } else {
+    length = __real_vfprintf(stream, fmt, args);
+  }
   va_end(args);
   return length;
 }
 
-int vfprintf(FILE *stream, const char *fmt, va_list args) {
-  (void)stream;
-  return ps4DebugV(fmt, args);
+int __wrap_vfprintf(FILE *stream, const char *fmt, va_list args) {
+  if (ps4IsConsoleStream(stream)) return ps4DebugV(fmt, args);
+  return __real_vfprintf(stream, fmt, args);
 }
 
-int fputs(const char *text, FILE *stream) {
-  (void)stream;
+int __wrap_fputs(const char *text, FILE *stream) {
+  if (!ps4IsConsoleStream(stream)) return __real_fputs(text, stream);
   if (text == nullptr) return 0;
   size_t length = 0;
   while (text[length] != '\0') length++;
   return ps4DebugWrite(text, (int)length);
 }
 
-int puts(const char *text) {
+int __wrap_puts(const char *text) {
   if (text == nullptr) return 0;
   size_t length = 0;
   while (text[length] != '\0') length++;
@@ -1089,24 +1115,28 @@ int puts(const char *text) {
   return (int)length + 1;
 }
 
-int fputc(int c, FILE *stream) {
-  (void)stream;
+int __wrap_fputc(int c, FILE *stream) {
+  if (!ps4IsConsoleStream(stream)) return __real_fputc(c, stream);
   const char text[2] = {(char)c, '\0'};
   ps4DebugWrite(text, 1);
   return (unsigned char)c;
 }
 
-int putchar(int c) { return fputc(c, nullptr); }
+int __wrap_putchar(int c) {
+  const char text[2] = {(char)c, '\0'};
+  ps4DebugWrite(text, 1);
+  return (unsigned char)c;
+}
 
-size_t fwrite(const void *ptr, size_t size, size_t count, FILE *stream) {
-  (void)stream;
+size_t __wrap_fwrite(const void *ptr, size_t size, size_t count, FILE *stream) {
+  if (!ps4IsConsoleStream(stream)) return __real_fwrite(ptr, size, count, stream);
   if (ptr == nullptr || size == 0 || count == 0) return 0;
-  size_t bytes = size * count;
+  const size_t bytes = size * count;
   const int length = bytes > 0x7fffffffu ? 0x7fffffff : (int)bytes;
   return ps4DebugWrite((const char *)ptr, length) > 0 ? bytes / size : 0;
 }
 
-void perror(const char *prefix) {
+void __wrap_perror(const char *prefix) {
   if (prefix != nullptr && prefix[0] != '\0') {
     ps4DebugWrite(prefix, (int)strlen(prefix));
     ps4DebugWrite(": ", 2);

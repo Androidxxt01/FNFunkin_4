@@ -1074,3 +1074,85 @@ stack e `r14=0x20`.
   `SIGPIPE ignored: ok`, `milestone: first frame start: Stage render`,
   `milestone: first frame end: Stage render`, `milestone: first present:
   Cairo surface ...` e depois `milestone: loop: frame ...`.
+
+## Correção de link do build `4932957e1`: `--wrap` no lugar de redefinir a libc
+
+O build do run `51019668559` falhou no link com:
+
+- `ld.lld: error: duplicate symbol: fwrite`
+- definido em `PS4Application.cpp` e em `libc.a(fwrite.lo: fwrite_unlocked)`
+
+A seção anterior definia os nomes públicos de stdio direto no executável;
+isso não linka porque os membros da `libc.a` exportam aliases extras junto
+com a função pedida.
+
+### Passo 1: membros da `libc.a` para cada função redefinida
+
+`llvm-nm --defined-only -g` em cada `.lo` extraído de
+`libc.a` (`OO_PS4_TOOLCHAIN/lib/libc.a`):
+
+| função | `.lo` | outros símbolos exportados pelo `.lo` |
+|---|---|---|
+| `printf` | `printf.lo` | — |
+| `vprintf` | `vprintf.lo` | — |
+| `fprintf` | `fprintf.lo` | — |
+| `vfprintf` | `vfprintf.lo` | — |
+| `fputs` | `fputs.lo` | `fputs_unlocked` (W) |
+| `puts` | `puts.lo` | — |
+| `fputc` | `fputc.lo` | — |
+| `putchar` | `putchar.lo` | — |
+| `fwrite` | `fwrite.lo` | `__fwritex` (T), `fwrite_unlocked` (W) |
+| `perror` | `perror.lo` | — |
+
+`fwrite.lo` é puxado por referências internas a `__fwritex` (3 em
+`libc.a`) e/ou `fwrite_unlocked`; como o mesmo membro também define
+`fwrite`, a definição forte em `PS4Application.cpp` colidiu. `fputs.lo`
+tem o mesmo formato com `fputs_unlocked`.
+
+### Correção
+
+- `ps4/haxe/toolchain/ps4-toolchain.xml`: flags `--wrap=printf`,
+  `--wrap=vprintf`, `--wrap=fprintf`, `--wrap=vfprintf`, `--wrap=fputs`,
+  `--wrap=puts`, `--wrap=fputc`, `--wrap=putchar`, `--wrap=fwrite`,
+  `--wrap=perror` no `linker id="exe"`.
+- `ps4/lime/PS4Application.cpp`: as definições viraram
+  `__wrap_printf`, `__wrap_vprintf`, `__wrap_fprintf`, `__wrap_vfprintf`,
+  `__wrap_fputs`, `__wrap_puts`, `__wrap_fputc`, `__wrap_putchar`,
+  `__wrap_fwrite` e `__wrap_perror`. O executável não define mais nenhum
+  nome da libc (fora `_exit`, que já era a interposição intencional do
+  stub de `libkernel_sys`).
+- Só `stdout` e `stderr` são redirecionados para `sceKernelDebugOutText`.
+  Para qualquer outro `FILE*`, os wrappers chamam o símbolo real da libc
+  via `__real_vfprintf`, `__real_fputs`, `__real_fputc` e `__real_fwrite`
+  (o linker converte `__real_X` em `X`). Isso preserva arquivos de
+  verdade: `PS4System.cpp` implementa `File::Write` com `fwrite`.
+- Cuidado com `vsnprintf`: na musl ele é implementado chamando `vfprintf`
+  num `FILE*` falso na stack (callbacks `sn_write`). Se `vfprintf` fosse
+  redirecionado sem checar o stream, `ps4DebugV` → `vsnprintf` →
+  `__wrap_vfprintf` → `ps4DebugV` entraria em recursão infinita. A checagem
+  `stream == stdout || stream == stderr` deixa o `FILE*` falso passar por
+  `__real_vfprintf`.
+
+### Verificação local (sem console)
+
+- Compilado `PS4Application.cpp` a objeto com as flags PS4
+  (`clang++ --target=x86_64-pc-freebsd12-elf -c -Wall -Wextra`): sem
+  warnings; definidos apenas os 10 `__wrap_*` (mais os símbolos C++ de
+  `lime::`); indefinidos `__real_fputc`, `__real_fputs`, `__real_fwrite`,
+  `__real_vfprintf`, `snprintf`, `vsnprintf`, `stdout`, `stderr`.
+- Interseção dos símbolos definidos em `PS4Application.o` com
+  `libc.a`, `libc++.a`, `libc++abi.a`, `libkernel.so`, `libkernel_sys.so`
+  e `libSce*.so`: só `_exit` (de `libkernel.so`/`libkernel_sys.so`,
+  interposição esperada) e `GCC_except_table10` (símbolo local, não
+  global). Nenhum `__wrap_*` existe nas bibliotecas do toolchain.
+- Link de teste local com `ld.lld` + `link.x` + `crt1.o` + `libc.a` +
+  `libc++.a` + todas as `--wrap`: link OK (o mesmo programa que chamava
+  `printf`/`fprintf`/`fwrite`/`perror` antes colidiria). No ELF gerado:
+  `fwrite`, `fwrite_unlocked`, `__fwritex`, `fputs`, `fputs_unlocked`,
+  `printf` e `vfprintf` continuam vindo da `libc.a` sem duplicata; as
+  chamadas de `main` caem em `__wrap_*`; o call interno de `vsnprintf`
+  cai em `__wrap_vfprintf`, que compara com `stdout`/`stderr` e salta
+  para o `vfprintf` real no caminho não-console.
+- No console: próximo teste é instalar o PKG do próximo CI e conferir
+  que o app passa da `Cairo surface` e imprime `SIGPIPE ignored: ok`,
+  `first frame start/end` e `first present`.
