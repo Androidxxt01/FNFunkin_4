@@ -139,10 +139,122 @@ index 139b48b..7fc9864 100644
  
  			</section>
 diff --git a/project/src/ExternalInterface.cpp b/project/src/ExternalInterface.cpp
-index b023763..21e20b8 100644
+index b023763..f8a9764 100644
 --- a/project/src/ExternalInterface.cpp
 +++ b/project/src/ExternalInterface.cpp
-@@ -1394,6 +1394,12 @@ namespace lime
+@@ -57,6 +57,7 @@
+ #include <codecvt>
+ #include <locale>
+ #endif
++#include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+ #include <memory>
+@@ -64,6 +65,37 @@
+ namespace lime
+ {
+ 
++#ifdef LIME_PS4
++	void PS4Milestone(const char *text);
++#endif
++
++	// Records every image decode in the PS4 crash log so a fault during asset
++	// loading shows which file was being processed. No-op on other targets.
++	static void ps4AssetMilestone(const char *decoder, const char *name, const ImageBuffer *imageBuffer)
++	{
++#ifdef LIME_PS4
++		char line[192];
++		snprintf(line, sizeof(line), "assets: %s %s %dx%d", decoder, (name && name[0]) ? name : "(memory)",
++		         imageBuffer->width, imageBuffer->height);
++		PS4Milestone(line);
++#else
++		(void)decoder;
++		(void)name;
++		(void)imageBuffer;
++#endif
++	}
++
++	static void ps4AssetMilestoneFailed(const char *name)
++	{
++#ifdef LIME_PS4
++		char line[192];
++		snprintf(line, sizeof(line), "assets: decode failed %s", (name && name[0]) ? name : "(memory)");
++		PS4Milestone(line);
++#else
++		(void)name;
++#endif
++	}
++
+ 	void gc_application(value handle)
+ 	{
+ 		Application *application = (Application *)val_data(handle);
+@@ -699,53 +731,64 @@ namespace lime
+ 
+ 		if (PNG::Decode(&resource, &imageBuffer))
+ 		{
++			ps4AssetMilestone("PNG", nullptr, &imageBuffer);
+ 			return imageBuffer.Value(buffer);
+ 		}
+ 
+ 		if (JPEG::Decode(&resource, &imageBuffer))
+ 		{
++			ps4AssetMilestone("JPEG", nullptr, &imageBuffer);
+ 			return imageBuffer.Value(buffer);
+ 		}
+ 
+ 		if (BMP::Decode(&resource, &imageBuffer))
+ 		{
++			ps4AssetMilestone("BMP", nullptr, &imageBuffer);
+ 			return imageBuffer.Value(buffer);
+ 		}
+ 
+ 		if (SVG::Decode(&resource, &imageBuffer))
+ 		{
++			ps4AssetMilestone("SVG", nullptr, &imageBuffer);
+ 			return imageBuffer.Value(buffer);
+ 		}
+ 
++		ps4AssetMilestoneFailed(nullptr);
+ 		return alloc_null();
+ 	}
+ 
+ 	value lime_image_load_file(value data, value buffer)
+ 	{
+-		Resource resource = Resource(val_string(data));
++		const char *path = val_string(data);
++		Resource resource = Resource(path);
+ 
+ 		ImageBuffer imageBuffer = ImageBuffer(buffer);
+ 
+ 		if (PNG::Decode(&resource, &imageBuffer))
+ 		{
++			ps4AssetMilestone("PNG", path, &imageBuffer);
+ 			return imageBuffer.Value(buffer);
+ 		}
+ 
+ 		if (JPEG::Decode(&resource, &imageBuffer))
+ 		{
++			ps4AssetMilestone("JPEG", path, &imageBuffer);
+ 			return imageBuffer.Value(buffer);
+ 		}
+ 
+ 		if (BMP::Decode(&resource, &imageBuffer))
+ 		{
++			ps4AssetMilestone("BMP", path, &imageBuffer);
+ 			return imageBuffer.Value(buffer);
+ 		}
+ 
+ 		if (SVG::Decode(&resource, &imageBuffer))
+ 		{
++			ps4AssetMilestone("SVG", path, &imageBuffer);
+ 			return imageBuffer.Value(buffer);
+ 		}
+ 
++		ps4AssetMilestoneFailed(path);
+ 		return alloc_null();
+ 	}
+ 
+@@ -1394,6 +1437,12 @@ namespace lime
  		((Window *)val_data(window))->ContextMakeCurrent();
  	}
  
@@ -155,7 +267,7 @@ index b023763..21e20b8 100644
  	value lime_window_create(value application, int width, int height, int flags, HxString title)
  	{
  		Window *window = MakeWindow((Application *)val_data(application), width, height, flags, hxs_utf8(title, nullptr));
-@@ -1971,6 +1977,7 @@ namespace lime
+@@ -1971,6 +2020,7 @@ namespace lime
  	DEFINE_PRIME1v(lime_window_close);
  	DEFINE_PRIME1v(lime_window_context_flip);
  	DEFINE_PRIME1v(lime_window_context_make_current);

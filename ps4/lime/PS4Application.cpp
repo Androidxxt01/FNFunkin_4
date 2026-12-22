@@ -8,8 +8,11 @@
 // SceVideoOut and waits for the flip to land at VSYNC.
 //
 // Startup keeps the module load order from the working PS4 homebrew ports and
-// logs every step through sceKernelDebugOutText. Any failure is fatal: log,
-// flush and leave through sceSystemServiceLoadExec("exit") (never _exit, see
+// logs every step through sceKernelDebugOutText. A crash handler is installed
+// from an ELF constructor so faults during static initialization are caught
+// too: signal, fault address, registers and the last milestone are written to
+// klog, then the shell is asked to close the app through
+// sceSystemServiceLoadExec("exit") (never libkernel_sys _exit, see
 // ps4ExitCleanly).
 #include <app/Application.h>
 #include <events/ApplicationEvent.h>
@@ -26,6 +29,8 @@
 #include <orbis/VideoOut.h>
 #include <cairo.h>
 
+#include <errno.h>
+#include <signal.h>
 #include <unistd.h>
 #include <cstdarg>
 #include <cstdint>
@@ -41,7 +46,11 @@ static constexpr int kFrameCount = 2;
 static constexpr size_t kAlign = 0x200000; // 2 MiB, same as the OpenOrbis sample
 static constexpr int kDefaultRenderWidth = 1280;
 static constexpr int kDefaultRenderHeight = 720;
-static constexpr uint64_t kStatsIntervalUs = 2000000; // log the average every 2 s
+static constexpr uint64_t kStatsIntervalUs = 2000000;   // average every 2 s
+static constexpr uint64_t kHeartbeatIntervalUs = 1000000; // milestone every 1 s
+static constexpr uint64_t kFlipTimeoutUs = 5000000;     // give up waiting for a flip after 5 s
+static constexpr int kMilestoneSize = 192;
+static constexpr size_t kAltStackSize = 64 * 1024;
 
 static int s_video = -1;
 static OrbisKernelEqueue s_flipQueue = 0;
@@ -65,7 +74,35 @@ static uint64_t s_statFrames = 0;
 static uint64_t s_statFrameUs = 0;
 static uint64_t s_statRenderUs = 0;
 
+static uint64_t s_totalFrames = 0;
+static uint64_t s_lastHeartbeatUs = 0;
+
+static bool s_firstFrameLogged = false;
+static bool s_badSurfaceLogged = false;
+
+// Last milestone, kept in two buffers so the signal handler always reads a
+// complete string even if the fault interrupts ps4Milestone() mid-copy.
+static char s_milestone[2][kMilestoneSize] = {
+    "boot: before CreateApplication",
+    "boot: before CreateApplication",
+};
+static uint32_t s_milestoneActive = 0;
+
+static const int kHandledSignals[] = {SIGSEGV, SIGSYS, SIGBUS, SIGILL, SIGABRT, SIGFPE};
+static const char *const kHandledSignalNames[] = {"SIGSEGV", "SIGSYS", "SIGBUS", "SIGILL", "SIGABRT", "SIGFPE"};
+static constexpr size_t kHandledSignalCount = sizeof(kHandledSignals) / sizeof(kHandledSignals[0]);
+
+static bool s_handlersInstalled = false;
+static int32_t s_altStackRc = 0;
+static int s_altStackErrno = 0;
+static uint32_t s_sigActionFailedMask = 0;
+static int s_sigActionErrno[kHandledSignalCount] = {0};
+static uint8_t s_altStack[kAltStackSize] __attribute__((aligned(16)));
+static volatile sig_atomic_t s_inSignalHandler = 0;
+
 static void ps4Log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void ps4Milestone(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void ps4InstallSignalHandlers(bool quiet);
 
 // Writes to the kernel debug sink (klog) and stderr so the line shows up
 // regardless of which capture the console exposes.
@@ -77,8 +114,238 @@ static void ps4Log(const char *fmt, ...) {
   va_end(args);
   if (len <= 0) return;
   sceKernelDebugOutText(0, line);
-  fputs(line, stderr);
-  fflush(stderr);
+  if (stderr != nullptr) {
+    fputs(line, stderr);
+    fflush(stderr);
+  }
+}
+
+// Records the last completed initialization/loop step. The signal handler
+// prints it even when the fault happens in code that has no other context.
+static void ps4Milestone(const char *fmt, ...) {
+  char text[kMilestoneSize];
+  va_list args;
+  va_start(args, fmt);
+  int len = vsnprintf(text, sizeof(text), fmt, args);
+  va_end(args);
+  if (len <= 0) return;
+
+  size_t length = 0;
+  while (length + 1 < sizeof(text) && text[length] != '\0') length++;
+
+  uint32_t active = __atomic_load_n(&s_milestoneActive, __ATOMIC_RELAXED);
+  uint32_t next = active ^ 1u;
+  memcpy(s_milestone[next], text, length + 1);
+  __atomic_store_n(&s_milestoneActive, next, __ATOMIC_RELEASE);
+
+  ps4Log("[lime-ps4] milestone: %s\n", text);
+}
+
+// Called from ExternalInterface.cpp (Lime's image loader) so asset decoding
+// during Haxe-side startup shows up in the same last-milestone slot the
+// crash handler dumps.
+void PS4Milestone(const char *text) {
+  if (text == nullptr || text[0] == '\0') return;
+  ps4Milestone("%s", text);
+}
+
+// Async-signal-safe string helpers: no stdio, no allocation. The buffers live
+// on the dedicated signal stack (64 KiB), so a stack overflow still has room.
+static void sigAppend(char **cursor, char *end, const char *text) {
+  if (text == nullptr) text = "(null)";
+  while (*text != '\0' && *cursor < end) *(*cursor)++ = *text++;
+}
+
+static void sigAppendU64(char **cursor, char *end, uint64_t value) {
+  char digits[20];
+  int count = 0;
+  do {
+    digits[count++] = (char)('0' + (value % 10u));
+    value /= 10u;
+  } while (value != 0 && count < (int)sizeof(digits));
+  while (count > 0 && *cursor < end) *(*cursor)++ = digits[--count];
+}
+
+static void sigAppendHex(char **cursor, char *end, uint64_t value) {
+  char digits[16];
+  int count = 0;
+  do {
+    const int digit = (int)(value & 0xfu);
+    digits[count++] = (char)(digit < 10 ? ('0' + digit) : ('a' + digit - 10));
+    value >>= 4;
+  } while (value != 0 && count < (int)sizeof(digits));
+  while (count > 0 && *cursor < end) *(*cursor)++ = digits[--count];
+}
+
+static void sigAppendReg(char **cursor, char *end, const char *name, uint64_t value) {
+  sigAppend(cursor, end, name);
+  sigAppend(cursor, end, "=0x");
+  sigAppendHex(cursor, end, value);
+  sigAppend(cursor, end, " ");
+}
+
+static const char *signalName(int sig) {
+  for (size_t i = 0; i < kHandledSignalCount; i++) {
+    if (kHandledSignals[i] == sig) return kHandledSignalNames[i];
+  }
+  return "SIGUNKNOWN";
+}
+
+// Signal context: SIGSEGV/SIGBUS/SIGILL/SIGSYS/SIGABRT/SIGFPE. Writes one
+// self-contained block (header, GP registers, last milestone, exit path) and
+// hands the shutdown to the shell. Never returns.
+static void ps4SignalHandler(int sig, siginfo_t *info, void *context) {
+  if (__atomic_exchange_n(&s_inSignalHandler, 1, __ATOMIC_ACQ_REL) != 0) {
+    // A fault inside the handler: park instead of looping through the same
+    // corrupt state forever.
+    for (;;) sceKernelUsleep(1000000u);
+  }
+
+  char line[1536];
+  char *p = line;
+  char *end = line + sizeof(line) - 1;
+
+  uint32_t active = __atomic_load_n(&s_milestoneActive, __ATOMIC_ACQUIRE);
+  const char *milestone = s_milestone[active & 1u];
+
+  sigAppend(&p, end, "[lime-ps4] SIGNAL ");
+  sigAppend(&p, end, signalName(sig));
+  sigAppend(&p, end, " (");
+  sigAppendU64(&p, end, (uint64_t)sig);
+  sigAppend(&p, end, ")");
+
+  if (info != nullptr) {
+    sigAppend(&p, end, " code=");
+    if (info->si_code < 0) {
+      sigAppend(&p, end, "-");
+      sigAppendU64(&p, end, (uint64_t)(-(int64_t)info->si_code));
+    } else {
+      sigAppendU64(&p, end, (uint64_t)info->si_code);
+    }
+    sigAppend(&p, end, " addr=0x");
+    sigAppendHex(&p, end, (uint64_t)(uintptr_t)info->si_addr);
+  }
+
+  uint64_t r8 = 0, r9 = 0, r10 = 0, r11 = 0, r12 = 0, r13 = 0, r14 = 0, r15 = 0;
+  uint64_t rdi = 0, rsi = 0, rbp = 0, rbx = 0, rdx = 0, rax = 0, rcx = 0, rsp = 0;
+  uint64_t rip = 0, eflags = 0, err = 0, trapno = 0, cr2 = 0;
+
+  if (context != nullptr) {
+    ucontext_t *uc = (ucontext_t *)context;
+    const greg_t *g = uc->uc_mcontext.gregs;
+    r8 = (uint64_t)g[REG_R8];
+    r9 = (uint64_t)g[REG_R9];
+    r10 = (uint64_t)g[REG_R10];
+    r11 = (uint64_t)g[REG_R11];
+    r12 = (uint64_t)g[REG_R12];
+    r13 = (uint64_t)g[REG_R13];
+    r14 = (uint64_t)g[REG_R14];
+    r15 = (uint64_t)g[REG_R15];
+    rdi = (uint64_t)g[REG_RDI];
+    rsi = (uint64_t)g[REG_RSI];
+    rbp = (uint64_t)g[REG_RBP];
+    rbx = (uint64_t)g[REG_RBX];
+    rdx = (uint64_t)g[REG_RDX];
+    rax = (uint64_t)g[REG_RAX];
+    rcx = (uint64_t)g[REG_RCX];
+    rsp = (uint64_t)g[REG_RSP];
+    rip = (uint64_t)g[REG_RIP];
+    eflags = (uint64_t)g[REG_EFL];
+    err = (uint64_t)g[REG_ERR];
+    trapno = (uint64_t)g[REG_TRAPNO];
+    cr2 = (uint64_t)g[REG_CR2];
+  }
+
+  sigAppend(&p, end, " rip=0x");
+  sigAppendHex(&p, end, rip);
+  sigAppend(&p, end, " rsp=0x");
+  sigAppendHex(&p, end, rsp);
+  sigAppend(&p, end, "\n[lime-ps4] SIGNAL regs: ");
+  sigAppendReg(&p, end, "rax", rax);
+  sigAppendReg(&p, end, "rbx", rbx);
+  sigAppendReg(&p, end, "rcx", rcx);
+  sigAppendReg(&p, end, "rdx", rdx);
+  sigAppendReg(&p, end, "rsi", rsi);
+  sigAppendReg(&p, end, "rdi", rdi);
+  sigAppendReg(&p, end, "rbp", rbp);
+  sigAppendReg(&p, end, "rsp", rsp);
+  sigAppend(&p, end, "\n[lime-ps4] SIGNAL regs: ");
+  sigAppendReg(&p, end, "r8", r8);
+  sigAppendReg(&p, end, "r9", r9);
+  sigAppendReg(&p, end, "r10", r10);
+  sigAppendReg(&p, end, "r11", r11);
+  sigAppendReg(&p, end, "r12", r12);
+  sigAppendReg(&p, end, "r13", r13);
+  sigAppendReg(&p, end, "r14", r14);
+  sigAppendReg(&p, end, "r15", r15);
+  sigAppendReg(&p, end, "rip", rip);
+  sigAppendReg(&p, end, "eflags", eflags);
+  sigAppendReg(&p, end, "err", err);
+  sigAppendReg(&p, end, "trap", trapno);
+  sigAppendReg(&p, end, "cr2", cr2);
+  sigAppend(&p, end, "\n[lime-ps4] SIGNAL last milestone: ");
+  sigAppend(&p, end, milestone);
+  sigAppend(&p, end, "\n[lime-ps4] SIGNAL exit: sceSystemServiceLoadExec(\"exit\")\n");
+  *p = '\0';
+
+  sceKernelDebugOutText(0, line);
+
+  const int32_t rc = sceSystemServiceLoadExec("exit", nullptr);
+  if (rc != 0) {
+    char tail[128];
+    char *q = tail;
+    char *qend = tail + sizeof(tail) - 1;
+    sigAppend(&q, qend, "[lime-ps4] SIGNAL sceSystemServiceLoadExec returned 0x");
+    sigAppendHex(&q, qend, (uint32_t)rc);
+    sigAppend(&q, qend, "; parking\n");
+    *q = '\0';
+    sceKernelDebugOutText(0, tail);
+  }
+  for (;;) sceKernelUsleep(1000000u);
+}
+
+// Installed from an ELF constructor so faults during static initialization are
+// covered; CreateApplication() calls it again with quiet=false to log status.
+static void ps4InstallSignalHandlers(bool quiet) {
+  if (!s_handlersInstalled) {
+    s_handlersInstalled = true;
+
+    stack_t stack{};
+    stack.ss_sp = s_altStack;
+    stack.ss_size = sizeof(s_altStack);
+    stack.ss_flags = 0;
+    s_altStackRc = sigaltstack(&stack, nullptr);
+    if (s_altStackRc != 0) s_altStackErrno = errno;
+
+    struct sigaction action{};
+    // The toolchain header defines `sa_sigaction` as `__sa_handler.sa_sigaction`
+    // but the union member is `__sa_sigaction`; name the member directly.
+    action.__sa_handler.__sa_sigaction = ps4SignalHandler;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    for (size_t i = 0; i < kHandledSignalCount; i++) {
+      if (sigaction(kHandledSignals[i], &action, nullptr) != 0) {
+        s_sigActionFailedMask |= (1u << i);
+        s_sigActionErrno[i] = errno;
+      }
+    }
+  }
+
+  if (quiet) return;
+
+  ps4Log("[lime-ps4] crash handlers: altstack %s (%d, errno %d), failed mask 0x%08x\n",
+         s_altStackRc == 0 ? "ok" : "failed", (int)s_altStackRc, s_altStackErrno,
+         s_sigActionFailedMask);
+  for (size_t i = 0; i < kHandledSignalCount; i++) {
+    if (s_sigActionFailedMask & (1u << i)) {
+      ps4Log("[lime-ps4] sigaction(%s) failed: errno %d\n", kHandledSignalNames[i],
+             s_sigActionErrno[i]);
+    }
+  }
+}
+
+__attribute__((constructor(101))) static void ps4InstallSignalHandlersEarly() {
+  ps4InstallSignalHandlers(true);
 }
 
 // Clean shutdown on retail. libkernel_sys's `_exit` stub ends in syscall 0
@@ -102,16 +369,26 @@ static void ps4Log(const char *fmt, ...) {
   for (;;) sceKernelUsleep(1000000u);
 }
 
-[[noreturn]] static void ps4Fatal(const char *msg) {
-  sceKernelDebugOutText(0, msg);
-  fputs(msg, stderr);
+[[noreturn]] static void ps4Fatal(const char *fmt, ...) {
+  char line[512];
+  va_list args;
+  va_start(args, fmt);
+  int len = vsnprintf(line, sizeof(line), fmt, args);
+  va_end(args);
+  if (len > 0) {
+    sceKernelDebugOutText(0, line);
+    if (stderr != nullptr) {
+      fputs(line, stderr);
+      fflush(stderr);
+    }
+  }
   fflush(nullptr);
   ps4ExitCleanly(1);
 }
 
 static bool moduleDir(char *out, size_t outSize) {
   const char *sandbox = sceKernelGetFsSandboxRandomWord();
-  if (!sandbox) return false;
+  if (sandbox == nullptr) return false;
   int n = snprintf(out, outSize, "/%s/common/lib", sandbox);
   return n > 0 && (size_t)n < outSize;
 }
@@ -136,9 +413,44 @@ static void loadSystemModules(const char *dir) {
   };
   char path[320];
   for (const char *name : names) {
-    snprintf(path, sizeof(path), "%s/%s.sprx", dir, name);
+    int n = snprintf(path, sizeof(path), "%s/%s.sprx", dir, name);
+    if (n <= 0 || (size_t)n >= sizeof(path)) {
+      ps4Log("[lime-ps4] module path truncated for %s; skipping\n", name);
+      continue;
+    }
     loadModule(path);
   }
+}
+
+// Strict "WxH" parser: digits only, no sign, no trailing characters, and the
+// result must fit the 1920x1080 output. Avoids sscanf("%d") overflow on a
+// hostile or corrupt environment string.
+static bool parseRenderSize(const char *text, int *width, int *height) {
+  if (text == nullptr || text[0] == '\0') return false;
+  int values[2] = {0, 0};
+  const char *p = text;
+  for (int part = 0; part < 2; part++) {
+    if (*p < '0' || *p > '9') return false;
+    long value = 0;
+    while (*p >= '0' && *p <= '9') {
+      value = value * 10 + (*p - '0');
+      if (value > 100000) return false;
+      p++;
+    }
+    values[part] = (int)value;
+    if (part == 0) {
+      if (*p != 'x' && *p != 'X') return false;
+      p++;
+    }
+  }
+  if (*p != '\0') return false;
+  if (values[0] < 64 || values[0] > kOutputWidth || values[1] < 64 ||
+      values[1] > kOutputHeight) {
+    return false;
+  }
+  *width = values[0];
+  *height = values[1];
+  return true;
 }
 
 // Render resolution comes from FUNKIN_PS4_RENDER="WxH" when set and valid,
@@ -149,12 +461,10 @@ static void resolveRenderSize(int requestedW, int requestedH) {
   s_renderHeight = (requestedH >= 64 && requestedH <= kOutputHeight) ? requestedH : kDefaultRenderHeight;
 
   const char *env = getenv("FUNKIN_PS4_RENDER");
-  if (!env || !env[0]) return;
+  if (env == nullptr || env[0] == '\0') return;
 
   int w = 0, h = 0;
-  char extra = 0;
-  if (sscanf(env, "%dx%d%c", &w, &h, &extra) == 2 && w >= 64 && h >= 64 &&
-      w <= kOutputWidth && h <= kOutputHeight) {
+  if (parseRenderSize(env, &w, &h)) {
     s_renderWidth = w;
     s_renderHeight = h;
   } else {
@@ -164,7 +474,9 @@ static void resolveRenderSize(int requestedW, int requestedH) {
 }
 
 // Direct-memory double buffer registered with SceVideoOut, same sequence as
-// the OpenOrbis graphics sample and ps4_native.cpp.
+// the OpenOrbis graphics sample and ps4_native.cpp. Every sce* failure that
+// leaves presentation unusable is logged and turns into a clean exit from
+// MakeWindow().
 static bool createVideoOut() {
   s_video = sceVideoOutOpen(ORBIS_VIDEO_USER_MAIN, ORBIS_VIDEO_OUT_BUS_MAIN, 0, 0);
   if (s_video < 0) {
@@ -177,12 +489,24 @@ static bool createVideoOut() {
     ps4Log("[lime-ps4] sceKernelCreateEqueue failed: 0x%08x\n", (uint32_t)rc);
     return false;
   }
-  sceVideoOutAddFlipEvent(s_flipQueue, s_video, 0);
+
+  rc = sceVideoOutAddFlipEvent(s_flipQueue, s_video, 0);
+  if (rc < 0) {
+    ps4Log("[lime-ps4] sceVideoOutAddFlipEvent failed: 0x%08x\n", (uint32_t)rc);
+    return false;
+  }
 
   const size_t frameBytes = (size_t)kOutputWidth * kOutputHeight * 4;
   s_directMemSize = (frameBytes * kFrameCount + kAlign - 1) & ~(kAlign - 1);
 
-  rc = sceKernelAllocateDirectMemory(0, (off_t)sceKernelGetDirectMemorySize(), s_directMemSize,
+  const off_t directTotal = (off_t)sceKernelGetDirectMemorySize();
+  if (directTotal <= 0 || (uint64_t)directTotal < (uint64_t)s_directMemSize) {
+    ps4Log("[lime-ps4] direct memory too small: need %u bytes, have %lld\n",
+           (unsigned)s_directMemSize, (long long)directTotal);
+    return false;
+  }
+
+  rc = sceKernelAllocateDirectMemory(0, directTotal, s_directMemSize,
                                      kAlign, 3, &s_directMemOff);
   if (rc < 0) {
     ps4Log("[lime-ps4] sceKernelAllocateDirectMemory(%u bytes) failed: 0x%08x\n",
@@ -191,8 +515,9 @@ static bool createVideoOut() {
   }
 
   rc = sceKernelMapDirectMemory(&s_videoMem, s_directMemSize, 0x33, 0, s_directMemOff, kAlign);
-  if (rc < 0) {
-    ps4Log("[lime-ps4] sceKernelMapDirectMemory failed: 0x%08x\n", (uint32_t)rc);
+  if (rc < 0 || s_videoMem == nullptr) {
+    ps4Log("[lime-ps4] sceKernelMapDirectMemory failed: 0x%08x (base %p)\n",
+           (uint32_t)rc, s_videoMem);
     return false;
   }
 
@@ -201,6 +526,8 @@ static bool createVideoOut() {
     s_frameBuffers[i] = (char *)cursor;
     cursor += frameBytes;
   }
+  ps4Milestone("VideoOut: direct memory mapped (%u MiB, base %p)",
+               (unsigned)(s_directMemSize >> 20), s_videoMem);
 
   sceVideoOutSetBufferAttribute(&s_attr, 0x80000000, 1, 0, kOutputWidth, kOutputHeight, kOutputWidth);
 
@@ -210,10 +537,17 @@ static bool createVideoOut() {
     return false;
   }
 
-  sceVideoOutSetFlipRate(s_video, 0);
+  rc = sceVideoOutSetFlipRate(s_video, 0);
+  if (rc < 0) {
+    // Not fatal: without a flip rate the driver falls back to its default,
+    // but log it so a bad handle is visible before the first flip.
+    ps4Log("[lime-ps4] sceVideoOutSetFlipRate failed: 0x%08x (continuing)\n", (uint32_t)rc);
+  }
+
   s_active = 0;
-  ps4Log("[lime-ps4] video out ready: handle %d, %dx%d, %d buffers, %u MiB direct\n",
-         s_video, kOutputWidth, kOutputHeight, kFrameCount, (unsigned)(s_directMemSize >> 20));
+  ps4Milestone("VideoOut ready: handle %d, %dx%d, %d buffers, %u MiB direct",
+               s_video, kOutputWidth, kOutputHeight, kFrameCount,
+               (unsigned)(s_directMemSize >> 20));
   return true;
 }
 
@@ -233,18 +567,44 @@ public:
   void Close() override { s_running = false; }
 
   void ContextFlip() override {
-    if (s_video < 0 || s_frameBuffers[s_active] == nullptr || m_surface == nullptr) return;
+    if (s_video < 0 || s_active < 0 || s_active >= kFrameCount ||
+        s_frameBuffers[s_active] == nullptr || m_surface == nullptr) {
+      return;
+    }
 
     cairo_surface_t *surface = (cairo_surface_t *)m_surface;
+    if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+      if (!s_badSurfaceLogged) {
+        s_badSurfaceLogged = true;
+        ps4Log("[lime-ps4] ContextFlip: Cairo surface in error state (%d); skipping\n",
+               (int)cairo_surface_status(surface));
+      }
+      return;
+    }
+
     cairo_surface_flush(surface);
 
     const unsigned char *src = cairo_image_surface_get_data(surface);
     const int sw = cairo_image_surface_get_width(surface);
     const int sh = cairo_image_surface_get_height(surface);
     const int sstride = cairo_image_surface_get_stride(surface);
-    if (src == nullptr || sw <= 0 || sh <= 0 || sstride <= 0) return;
+    if (src == nullptr || sw <= 0 || sh <= 0 || sstride <= 0 ||
+        (int64_t)sstride < (int64_t)sw * 4) {
+      if (!s_badSurfaceLogged) {
+        s_badSurfaceLogged = true;
+        ps4Log("[lime-ps4] ContextFlip: invalid Cairo surface data=%p %dx%d stride %d\n",
+               src, sw, sh, sstride);
+      }
+      return;
+    }
 
     rebuildMaps(sw, sh);
+
+    if (!s_firstFrameLogged) {
+      s_firstFrameLogged = true;
+      ps4Milestone("first frame: surface %dx%d stride %d -> output %dx%d",
+                   sw, sh, sstride, kOutputWidth, kOutputHeight);
+    }
 
     uint32_t *dst = (uint32_t *)s_frameBuffers[s_active];
     for (int y = 0; y < kOutputHeight; y++) {
@@ -259,16 +619,52 @@ public:
     }
 
     const int64_t frameId = s_frameId++;
-    sceVideoOutSubmitFlip(s_video, s_active, ORBIS_VIDEO_OUT_FLIP_VSYNC, frameId);
+    const int32_t submitRc = sceVideoOutSubmitFlip(s_video, s_active, ORBIS_VIDEO_OUT_FLIP_VSYNC, frameId);
+    if (submitRc < 0) {
+      ps4Log("[lime-ps4] sceVideoOutSubmitFlip failed: 0x%08x (frame %lld, buffer %d)\n",
+             (uint32_t)submitRc, (long long)frameId, s_active);
+      ps4ExitCleanly(1);
+    }
 
-    for (;;) {
+    // Wait for the flip to land through the equeue, bounded to 5 s total so a
+    // lost event cannot freeze the render loop. The flip status is re-checked
+    // on every wake-up; the queue event is just the fast path.
+    bool flipped = false;
+    const uint64_t waitStart = sceKernelGetProcessTime();
+    while (sceKernelGetProcessTime() - waitStart < kFlipTimeoutUs) {
       OrbisVideoOutFlipStatus status{};
-      sceVideoOutGetFlipStatus(s_video, &status);
-      if (status.flipArg == frameId) break;
+      const int32_t statusRc = sceVideoOutGetFlipStatus(s_video, &status);
+      if (statusRc < 0) {
+        ps4Log("[lime-ps4] sceVideoOutGetFlipStatus failed: 0x%08x (frame %lld)\n",
+               (uint32_t)statusRc, (long long)frameId);
+        ps4ExitCleanly(1);
+      }
+      if (status.flipArg == frameId) {
+        flipped = true;
+        break;
+      }
 
       OrbisKernelEvent evt{};
       int count = 0;
-      if (sceKernelWaitEqueue(s_flipQueue, &evt, 1, &count, nullptr) != 0) break;
+      uint32_t timeoutUs = 100000; // 100 ms
+      const int32_t waitRc = sceKernelWaitEqueue(s_flipQueue, &evt, 1, &count, &timeoutUs);
+      if (waitRc != 0 && (uint32_t)waitRc != ORBIS_KERNEL_ERROR_ETIMEDOUT) {
+        // Polling can still complete the flip on the next frame; do not spin
+        // forever on a broken equeue, and do not kill presentation here.
+        static uint32_t waitErrors = 0;
+        if (waitErrors++ < 3) {
+          ps4Log("[lime-ps4] sceKernelWaitEqueue failed: 0x%08x (frame %lld); polling\n",
+                 (uint32_t)waitRc, (long long)frameId);
+        }
+        break;
+      }
+    }
+    if (!flipped) {
+      static uint32_t flipTimeouts = 0;
+      if (flipTimeouts++ < 3) {
+        ps4Log("[lime-ps4] flip wait timed out (frame %lld, buffer %d); continuing\n",
+               (long long)frameId, s_active);
+      }
     }
 
     s_active = (s_active + 1) % kFrameCount;
@@ -280,12 +676,38 @@ public:
     m_surface = surface;
     m_mappedWidth = -1;
     m_mappedHeight = -1;
-    if (surface != nullptr) {
-      cairo_surface_t *s = (cairo_surface_t *)surface;
-      ps4Log("[lime-ps4] cairo surface %dx%d stride %d -> output %dx%d\n",
-             cairo_image_surface_get_width(s), cairo_image_surface_get_height(s),
-             cairo_image_surface_get_stride(s), kOutputWidth, kOutputHeight);
+    s_badSurfaceLogged = false;
+    s_firstFrameLogged = false;
+    if (surface == nullptr) {
+      ps4Milestone("Cairo surface cleared");
+      return;
     }
+
+    cairo_surface_t *s = (cairo_surface_t *)surface;
+    const cairo_status_t status = cairo_surface_status(s);
+    if (status != CAIRO_STATUS_SUCCESS) {
+      m_surface = nullptr;
+      ps4Fatal("[lime-ps4] fatal: Cairo surface status %d\n", (int)status);
+    }
+    if (cairo_image_surface_get_format(s) != CAIRO_FORMAT_ARGB32) {
+      m_surface = nullptr;
+      ps4Fatal("[lime-ps4] fatal: Cairo surface is not ARGB32 (format %d)\n",
+               (int)cairo_image_surface_get_format(s));
+    }
+
+    const int width = cairo_image_surface_get_width(s);
+    const int height = cairo_image_surface_get_height(s);
+    const int stride = cairo_image_surface_get_stride(s);
+    const unsigned char *data = cairo_image_surface_get_data(s);
+    if (width <= 0 || height <= 0 || data == nullptr || stride <= 0 ||
+        (int64_t)stride < (int64_t)width * 4) {
+      m_surface = nullptr;
+      ps4Fatal("[lime-ps4] fatal: invalid Cairo surface data=%p %dx%d stride %d\n",
+               data, width, height, stride);
+    }
+
+    ps4Milestone("Cairo surface %dx%d stride %d -> output %dx%d",
+                 width, height, stride, kOutputWidth, kOutputHeight);
   }
 
   void Focus() override {}
@@ -309,9 +731,10 @@ public:
   void Move(int, int) override {}
   void ReadPixels(ImageBuffer *, Rectangle *) override {}
   void Resize(int width, int height) override {
-    w = width;
-    h = height;
-    ps4Log("[lime-ps4] Resize(%d, %d): Cairo surface keeps its own size\n", width, height);
+    // The Cairo surface is created once at the render resolution; changing the
+    // logical size here would desynchronize Stage/Flixel from the pixel buffer.
+    ps4Log("[lime-ps4] Resize(%d, %d) ignored: Cairo surface keeps %dx%d\n",
+           width, height, w, h);
   }
   void SetMinimumSize(int, int) override {}
   void SetMaximumSize(int, int) override {}
@@ -383,6 +806,7 @@ public:
 
     const uint64_t elapsed = renderEnd - start;
     accumulateStats(elapsed, renderEnd - renderStart, renderEnd);
+    noteHeartbeat(renderEnd);
 
     if (elapsed < frameUsec) sceKernelUsleep((unsigned int)(frameUsec - elapsed));
     return s_running;
@@ -411,6 +835,16 @@ public:
   }
 
 private:
+  void noteHeartbeat(uint64_t now) {
+    s_totalFrames++;
+    if (s_lastHeartbeatUs == 0) s_lastHeartbeatUs = now;
+    if (now - s_lastHeartbeatUs < kHeartbeatIntervalUs) return;
+    s_lastHeartbeatUs = now;
+    ps4Milestone("loop: frame %llu, render %dx%d, video %d, buffer %d",
+                 (unsigned long long)s_totalFrames, s_renderWidth, s_renderHeight,
+                 s_video, s_active);
+  }
+
   void accumulateStats(uint64_t frameUs, uint64_t renderUs, uint64_t now) {
     if (s_statStart == 0) s_statStart = now;
     s_statFrames++;
@@ -437,12 +871,22 @@ private:
 };
 
 Application *CreateApplication() {
-  ps4Log("[lime-ps4] CreateApplication: start\n");
-  uint32_t sys = sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SYSTEM_SERVICE);
-  ps4Log("[lime-ps4] internal SYSTEM_SERVICE module: 0x%08x\n", sys);
+  ps4InstallSignalHandlers(false);
+  ps4Milestone("create application");
+
+  int32_t sys = (int32_t)sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SYSTEM_SERVICE);
+  if (sys < 0)
+    ps4Log("[lime-ps4] internal SYSTEM_SERVICE module failed: 0x%08x (continuing)\n", (uint32_t)sys);
+  else
+    ps4Log("[lime-ps4] internal SYSTEM_SERVICE module: 0x%08x\n", (uint32_t)sys);
+  ps4Milestone("internal system service module: 0x%08x", (uint32_t)sys);
 
   char dir[256];
-  if (moduleDir(dir, sizeof(dir))) loadSystemModules(dir);
+  if (moduleDir(dir, sizeof(dir)))
+    loadSystemModules(dir);
+  else
+    ps4Log("[lime-ps4] moduleDir failed; skipping system module preload\n");
+  ps4Milestone("system modules loaded");
 
   // sceUserServiceInitialize takes an optional priority struct; 700 is the
   // default FIFO priority other PS4 homebrew passes (nullptr is not always
@@ -455,21 +899,29 @@ Application *CreateApplication() {
   if (userId >= 0) s_pad = scePadOpen(userId, 0, 0, nullptr);
   ps4Log("[lime-ps4] pad init: scePadInit 0x%08x, sceUserServiceInitialize 0x%08x, user %d, handle %d\n",
          (uint32_t)padInit, (uint32_t)userInit, userId, s_pad);
+  ps4Milestone("pad init: user %d, handle %d", userId, s_pad);
+
+  ps4Milestone("application created");
   return new PS4Application();
 }
 
 Window *MakeWindow(Application *app, int w, int h, int flags, const char *) {
+  ps4Milestone("make window: requested %dx%d", w, h);
   resolveRenderSize(w, h);
-  ps4Log("[lime-ps4] render resolution %dx%d (output %dx%d)\n", s_renderWidth, s_renderHeight,
-         kOutputWidth, kOutputHeight);
+  ps4Milestone("window: render resolution %dx%d (output %dx%d)",
+               s_renderWidth, s_renderHeight, kOutputWidth, kOutputHeight);
 
   if (!createVideoOut()) {
-    ps4Fatal("[lime-ps4] SceVideoOut initialization failed; exiting before any render work\n");
+    ps4Fatal("[lime-ps4] fatal: SceVideoOut initialization failed; exiting before any render work\n");
   }
 
   int32_t splash = sceSystemServiceHideSplashScreen();
   ps4Log("[lime-ps4] sceSystemServiceHideSplashScreen: 0x%08x\n", (uint32_t)splash);
-  return new PS4Window(app, s_renderWidth, s_renderHeight, flags);
+  ps4Milestone("splash hidden (0x%08x)", (uint32_t)splash);
+
+  PS4Window *window = new PS4Window(app, s_renderWidth, s_renderHeight, flags);
+  ps4Milestone("window created: %dx%d", s_renderWidth, s_renderHeight);
+  return window;
 }
 }
 

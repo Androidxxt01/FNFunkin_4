@@ -779,3 +779,158 @@ em `src/lime/graphics/cairo/CairoImageSurface.hx`; a chamada correta é
 Era o único uso de `.new(` no patch; `CairoImageSurface.create`/`fromImage`
 não servem aqui porque o buffer precisa ser alocado pelo próprio Cairo.
 `git apply --check --reverse` do patch continua OK.
+
+## Fase B: endurecimento de crash (handlers de sinal, milestones, auditoria)
+
+Objetivo: transformar qualquer falha nativa em uma linha legível no klog
+(`[lime-ps4] ...`) com saída limpa via `sceSystemServiceLoadExec("exit")`, e
+mapear o que ainda pode quebrar. Sem rebuild completo neste ciclo.
+
+### O que mudou
+
+- **`ps4/lime/PS4Application.cpp`:**
+  - handlers para `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGSYS`, `SIGABRT` e
+    `SIGFPE`, instalados por construtor ELF (`constructor(101)`) — pega
+    falhas em inicialização estática — e reafirmados em
+    `CreateApplication()` com log do status (`[lime-ps4] crash handlers:
+    altstack ok (0, errno 0), failed mask 0x00000000`); `sigaltstack` de
+    64 KiB e `sigaction` com `SA_SIGINFO | SA_ONSTACK`; falha de
+    `sigaction` é logada por sinal com errno.
+    - O header do OpenOrbis define `sa_sigaction` como
+      `__sa_handler.sa_sigaction`, mas o membro da union é
+      `__sa_sigaction`; a atribuição usa `action.__sa_handler.__sa_sigaction`.
+    - `sigaltstack`, `sigaction` e `sigemptyset` estão exportados em
+      `libkernel.so`/`libkernel_sys.so` (conferido com `readelf -Ws`).
+  - handler async-signal-safe (sem stdio, sem alocação; helpers próprios de
+    hex/dec em buffer fixo de 1536 bytes, rodando na pilha de sinal): loga
+    `[lime-ps4] SIGNAL <NOME> (<n>) code=... addr=0x... rip=0x... rsp=0x...`,
+    duas linhas com os GP registers (`rax..r15`, `rbp`, `eflags`, `err`,
+    `trap`, `cr2`), `[lime-ps4] SIGNAL last milestone: ...` e
+    `[lime-ps4] SIGNAL exit: sceSystemServiceLoadExec("exit")`; escreve via
+    `sceKernelDebugOutText`, chama `sceSystemServiceLoadExec("exit", nullptr)`
+    e estaciona em `sceKernelUsleep`. Um segundo sinal durante o dump
+    estaciona direto (não entra em loop).
+  - milestones: `ps4Milestone()` guarda o texto em buffer duplo
+    (`s_milestone[2][192]` + índice atômico release/acquire) para o handler
+    nunca ler string pela metade, e loga `[lime-ps4] milestone: ...`.
+    Pontos cobertos: `create application`, módulo interno
+    SYSTEM_SERVICE, system modules, pad init (user/handle), `application
+    created`, `make window`, resolução de render, memória direta mapeada,
+    `VideoOut ready`, splash hidden, `window created`, `Cairo surface WxH
+    stride S`, assets (abaixo), `first frame`, e heartbeat a cada 1 s no
+    loop (`loop: frame N, render WxH, video H, buffer B`). O log de
+    estatística de 2 s (`frame avg ...`) continua igual.
+  - `createVideoOut()`: agora checa `< 0`/`!= 0` em
+    `sceKernelCreateEqueue`, `sceVideoOutAddFlipEvent`,
+    `sceKernelGetDirectMemorySize` (zero/insuficiente),
+    `sceKernelAllocateDirectMemory`, `sceKernelMapDirectMemory` (rc e
+    ponteiro) e `sceVideoOutRegisterBuffers`; qualquer falha loga
+    `[lime-ps4] ... failed: 0x...` e `MakeWindow()` chama `ps4Fatal` →
+    `sceSystemServiceLoadExec("exit")`. `sceVideoOutSetFlipRate`
+    continuando a falhar só loga (`(continuing)`).
+  - `ContextFlip()`: valida `s_video`, índice/buffer ativo, superfície não
+    nula, `cairo_surface_status`, `data`/`width`/`height`/`stride`
+    (`stride >= width*4`); `sceVideoOutSubmitFlip < 0` e
+    `sceVideoOutGetFlipStatus < 0` logam e saem limpo
+    (`ps4ExitCleanly(1)`). A espera do flip via `sceKernelWaitEqueue`
+    deixou de ser `nullptr` (bloqueio infinito): timeout de 100 ms por
+    espera, orçamento total de 5 s (`kFlipTimeoutUs`), erro de fila
+    quebrada ou timeout logado no máximo 3 vezes; o loop segue e alterna o
+    buffer.
+  - `SetCairoSurface()`: valida status do Cairo, formato `ARGB32`,
+    dimensões, `data` e `stride`; inconsistência loga
+    `[lime-ps4] fatal: ...` e sai limpo em vez de pintar sobre superfície
+    inválida.
+  - `pollPad()`: `OrbisPadData` zerado antes de `scePadReadState`.
+- **`ps4/lime/PS4ImageFormats.cpp`:** depois do `stbi_load_from_memory`,
+  rejeita `w/h > 16384`, confere `imageBuffer->data`, `data->buffer`,
+  `buffer->b != nullptr` e `buffer->length >= w*h*4` antes do `memcpy`.
+  Antes, uma falha de `realloc` em `Bytes::Resize` (que seta `length` mesmo
+  quando o ponteiro não muda) deixava `b` nulo e o `memcpy` estourava.
+- **`ps4/lime/lime-8.3.0.patch` (ExternalInterface.cpp):**
+  `lime_image_load_bytes` e `lime_image_load_file` chamam `PS4Milestone`
+  (ponte `extern` em `namespace lime`, definida no `PS4Application.cpp`)
+  via `ps4AssetMilestone`/`ps4AssetMilestoneFailed`: cada decode vira
+  `assets: PNG <path> WxH` (ou `(memory)` para assets embarcados) e falha
+  vira `assets: decode failed <path>`. Em alvos não-PS4 as funções são
+  no-op. É o milestone de "assets" do boot (o carregamento do
+  `bfIcon.png` acontece no Haxe, dentro do `FlxGame`).
+- **`ps4/haxe/native/ps4_native.cpp` (demo nativo legado):** checa
+  `sceVideoOutAddFlipEvent`, `sceKernelGetDirectMemorySize`,
+  `sceKernelMapDirectMemory` (rc e ponteiro), `sceVideoOutSetFlipRate`
+  (loga e segue), `sceUserServiceInitialize`/`GetInitialUser`/`userId >= 0`;
+  `ps4_clear`/`ps4_draw_rect` checam `g_frameBuffers[g_active]` (e
+  `w/h <= 0`); `ps4_present` checa `SubmitFlip < 0` e `GetFlipStatus < 0`,
+  zera `status`/`evt`, espera no máximo 32 × 16 ms; `ps4_pad_update` zera
+  `OrbisPadData`; `ps4_shutdown` desregistra buffers e apaga o equeue.
+- **`NativeWindow.hx` (auditado, sem mudança):** `new
+  CairoImageSurface(ARGB32, parent.__width, parent.__height)` vem de
+  `cairo_image_surface_create`; em falha o Cairo devolve a superfície de
+  erro estática (`cairo_surface_status != SUCCESS`), nunca NULL, então
+  `new Cairo(surface)` é seguro e quem barra é `SetCairoSurface()`, que
+  loga o status e sai limpo antes do primeiro flip. As dimensões já chegam
+  clampadas por `MakeWindow()` (`>= 64`).
+
+### Stubs restantes que podem causar crash (por risco)
+
+1. **`PS4ImageFormats.cpp` — JPEG/BMP/SVG retornam `false`** (só PNG
+   decodifica, stb com `STBI_ONLY_PNG`). `getBitmapData` devolve `null`
+   para esses assets; o demo trata `null`, mas o Flixel/FNF pode não
+   tratar (ex.: `FlxSprite.loadGraphic(null)` ou caminho de asset faltando
+   no meio de um estado). Manter assets em PNG ou habilitar os decoders do
+   stb.
+2. **`PS4Audio.cpp` — todos os decoders (`Open`) retornam `false`**
+   (Ogg/Opus/Flac/MP3/Wav). `AudioSource`/`Sound` não abrem; `lime_audio_decoder_info`/
+   `lime_audio_decoder_decode` desreferenciam o ponteiro do decoder se o
+   Haxe chamar com handle nulo (ex.: `AudioBuffer`/`Sound` que não cheque
+   `null`). Sem OpenAL no build, o FNF V-Slice que assume stream aberto
+   precisa de guarda ou de um decoder real.
+3. **`PS4System.cpp` — `Gamepad`/`Joystick`/`FileDialog`/`System` stubs:**
+   callbacks de `FileDialog` são chamados com `(nullptr, 0, -1)` — se o
+   consumidor Haxe indexar `names` sem checar, quebra (o diálogo nunca
+   abre); `Gamepad::GetDeviceGUID`/`Joystick::GetDeviceGUID` devolvem
+   `nullptr` (os wrappers do Lime checam); `System::GetDirectory` devolve
+   `/app0/` e `/data/funkin/` fixos — se o sandbox real não for `/app0`,
+   `fopen` falha e vira `assets: decode failed` (sem crash). `File::Read`
+   em modo Bytes usa `s->bytes->b` sem checar `b` nulo; hoje só é usado
+   com Bytes válido (`Resource(&bytes)`), mas um `Bytes` com `length > 0`
+   e `b == nullptr` (Resize falho) estouraria o `memcpy`.
+4. **`PS4Font.cpp` — não é compilado hoje:** `Build.xml` mantém
+   `LIME_FREETYPE=1`, então o `src/text/Font.cpp` real (FreeType) entra
+   no lugar (`PS4Font.cpp` é `unless="LIME_FREETYPE"`). Se alguém desligar
+   FreeType, os stubs devolvem `nullptr` em `GetFamilyName`,
+   `GetGlyphIndices` e `GetGlyphMetrics` e 0 em `GetHeight`; texto pode
+   quebrar quem espera ponteiro não nulo.
+5. **`PS4Application.cpp` — lacunas sem crash direto:** `ReadPixels`,
+   `SetIcon` e `SetCursor` são no-op; `Resize` é ignorado (loga); `Alert`
+   devolve 0; `GetDisplayMode` fixa 60 Hz; `SetFrameRate` só muda o passo
+   do loop. `screen`/`readPixels` do Flixel voltam vazios — não derruba,
+   mas capturas de tela saem em branco.
+6. **`ps4_native.cpp` (demo legado, fora do build do Flixel):**
+   `localtime_r`/`gmtime_r` usam `localtime`/`gmtime` não reentrantes
+   (risco só com duas threads chamando junto); `ps4_sleep_ms` não limita
+   `ms` negativo (cast para `unsigned` gigante no `sceKernelUsleep`).
+
+### Verificação local (sem console)
+
+- `clang++ --target=x86_64-pc-freebsd12-elf -fsyntax-only` (flags do
+  build PS4: `-DLIME_PS4 -DLIME_CAIRO -DLIME_FREETYPE -DSTATIC_LINK
+  -D_GNU_SOURCE`) OK em `PS4Application.cpp`, `PS4ImageFormats.cpp`,
+  `ExternalInterface.cpp` e `ps4_native.cpp`.
+- `git apply --check --reverse` do `ps4/lime/lime-8.3.0.patch` OK (8
+  arquivos; `ExternalInterface.cpp` agora com os helpers de milestone de
+  asset).
+- O Haxe/hxcpp e o pacote rodam no CI (`ps4-haxe`); falta o teste no
+  console.
+
+### Próximo teste no console
+
+1. Abrir o PKG do CI e conferir no klog a sequência de milestones:
+   `crash handlers: altstack ok ...`, `milestone: create application`,
+   `... VideoOut ready ...`, `... window created ...`, `milestone: Cairo
+   surface ...`, `milestone: assets: PNG ...`, `milestone: first frame:
+   ...`, e depois `milestone: loop: frame ...` a cada 1 s.
+2. Se o app morrer, o klog agora deve ter `[lime-ps4] SIGNAL <NOME> ...`
+   com `si_addr`, `rip`, registradores e `SIGNAL last milestone: ...`; o
+   último milestone aponta o estágio exato (ex.: `assets: ...` antes do
+   primeiro frame).

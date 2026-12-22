@@ -32,8 +32,16 @@ bool PNG::Decode(Resource *resource, ImageBuffer *imageBuffer) {
   int w=0,h=0,channels=0;
   stbi_uc *pixels=stbi_load_from_memory(input,length,&w,&h,&channels,4);
   if (!pixels || w<=0 || h<=0) { if (pixels) stbi_image_free(pixels); return false; }
+  if (w > 16384 || h > 16384) { stbi_image_free(pixels); return false; }
+  const size_t need = (size_t)w * (size_t)h * 4;
   imageBuffer->Resize(w,h,32);
-  memcpy(imageBuffer->data->buffer->b,pixels,(size_t)w*(size_t)h*4);
+  if (!imageBuffer->data || !imageBuffer->data->buffer) { stbi_image_free(pixels); return false; }
+  unsigned char *dst = imageBuffer->data->buffer->b;
+  if (dst == nullptr || imageBuffer->data->buffer->length < (int)need) {
+    stbi_image_free(pixels);
+    return false;
+  }
+  memcpy(dst,pixels,need);
   stbi_image_free(pixels);
   imageBuffer->format=RGBA32;
   imageBuffer->transparent=true;

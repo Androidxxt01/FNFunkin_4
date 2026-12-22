@@ -59,12 +59,23 @@ bool ps4_init(void) {
     printf("[ps4] sceKernelCreateEqueue failed\n");
     return false;
   }
-  sceVideoOutAddFlipEvent(g_flipQueue, g_video, 0);
+  if (sceVideoOutAddFlipEvent(g_flipQueue, g_video, 0) < 0) {
+    // Without the flip event ps4_present would poll blind; fail early.
+    printf("[ps4] sceVideoOutAddFlipEvent failed\n");
+    return false;
+  }
 
   const size_t frameBytes = (size_t)kFrameWidth * kFrameHeight * kFrameDepth;
   g_directMemSize = (frameBytes * kFrameCount + kAlign - 1) & ~(kAlign - 1);
 
-  if (sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(),
+  const size_t directTotal = sceKernelGetDirectMemorySize();
+  if (directTotal == 0 || directTotal < g_directMemSize) {
+    printf("[ps4] direct memory too small: need %zu, have %zu\n",
+           g_directMemSize, directTotal);
+    return false;
+  }
+
+  if (sceKernelAllocateDirectMemory(0, (off_t)directTotal,
                                     g_directMemSize, kAlign, 3,
                                     &g_directMemOff) < 0) {
     printf("[ps4] sceKernelAllocateDirectMemory failed\n");
@@ -72,7 +83,8 @@ bool ps4_init(void) {
   }
 
   if (sceKernelMapDirectMemory(&g_videoMem, g_directMemSize, 0x33, 0,
-                               g_directMemOff, kAlign) < 0) {
+                               g_directMemOff, kAlign) < 0 ||
+      g_videoMem == nullptr) {
     printf("[ps4] sceKernelMapDirectMemory failed\n");
     return false;
   }
@@ -92,18 +104,20 @@ bool ps4_init(void) {
     return false;
   }
 
-  sceVideoOutSetFlipRate(g_video, 0);
+  if (sceVideoOutSetFlipRate(g_video, 0) < 0) {
+    printf("[ps4] sceVideoOutSetFlipRate failed (continuing)\n");
+  }
   g_active = 0;
 
   // Pad is optional: the demo still renders if no controller is connected.
   if (scePadInit() == 0) {
-    OrbisUserServiceInitializeParams param;
+    OrbisUserServiceInitializeParams param{};
     param.priority = ORBIS_KERNEL_PRIO_FIFO_LOWEST;
-    sceUserServiceInitialize(&param);
-
-    int userId = -1;
-    if (sceUserServiceGetInitialUser(&userId) == 0) {
-      g_pad = scePadOpen(userId, 0, 0, nullptr);
+    if (sceUserServiceInitialize(&param) == 0) {
+      int userId = -1;
+      if (sceUserServiceGetInitialUser(&userId) == 0 && userId >= 0) {
+        g_pad = scePadOpen(userId, 0, 0, nullptr);
+      }
     }
   }
   printf("[ps4] init done (video=%d pad=%d)\n", g_video, g_pad);
@@ -116,13 +130,23 @@ void ps4_shutdown(void) {
     g_pad = -1;
   }
   if (g_video >= 0) {
+    sceVideoOutUnregisterBuffers(g_video, 0);
     sceVideoOutClose(g_video);
     g_video = -1;
   }
+  if (g_flipQueue != 0) {
+    sceKernelDeleteEqueue(g_flipQueue);
+    g_flipQueue = 0;
+  }
+  g_frameBuffers[0] = nullptr;
+  g_frameBuffers[1] = nullptr;
 }
 
 void ps4_clear(int r, int g, int b) {
-  if (g_video < 0) return;
+  if (g_video < 0 || g_active < 0 || g_active >= kFrameCount ||
+      g_frameBuffers[g_active] == nullptr) {
+    return;
+  }
   uint32_t *pixels = (uint32_t *)g_frameBuffers[g_active];
   const uint32_t color = encode(r, g, b);
   const int count = kFrameWidth * kFrameHeight;
@@ -130,7 +154,10 @@ void ps4_clear(int r, int g, int b) {
 }
 
 void ps4_draw_rect(int x, int y, int w, int h, int r, int g, int b) {
-  if (g_video < 0) return;
+  if (g_video < 0 || w <= 0 || h <= 0 || g_active < 0 ||
+      g_active >= kFrameCount || g_frameBuffers[g_active] == nullptr) {
+    return;
+  }
 
   int x0 = x < 0 ? 0 : x;
   int y0 = y < 0 ? 0 : y;
@@ -149,18 +176,30 @@ void ps4_draw_rect(int x, int y, int w, int h, int r, int g, int b) {
 }
 
 void ps4_present(int frame_id) {
-  if (g_video < 0) return;
+  if (g_video < 0 || g_active < 0 || g_active >= kFrameCount ||
+      g_frameBuffers[g_active] == nullptr) {
+    return;
+  }
 
-  sceVideoOutSubmitFlip(g_video, g_active, ORBIS_VIDEO_OUT_FLIP_VSYNC, frame_id);
+  if (sceVideoOutSubmitFlip(g_video, g_active, ORBIS_VIDEO_OUT_FLIP_VSYNC,
+                            frame_id) < 0) {
+    printf("[ps4] sceVideoOutSubmitFlip failed (frame %d)\n", frame_id);
+    return;
+  }
 
-  for (;;) {
-    OrbisVideoOutFlipStatus status;
-    sceVideoOutGetFlipStatus(g_video, &status);
+  // Bounded wait: 32 polls of 16 ms, then give up and advance the buffer so a
+  // stuck flip does not freeze the demo.
+  OrbisKernelUseconds timeout = 16000;
+  for (int attempt = 0; attempt < 32; attempt++) {
+    OrbisVideoOutFlipStatus status{};
+    if (sceVideoOutGetFlipStatus(g_video, &status) < 0) break;
     if (status.flipArg == frame_id) break;
 
-    OrbisKernelEvent evt;
+    OrbisKernelEvent evt{};
     int count = 0;
-    if (sceKernelWaitEqueue(g_flipQueue, &evt, 1, &count, 0) != 0) break;
+    if (sceKernelWaitEqueue(g_flipQueue, &evt, 1, &count, &timeout) != 0) {
+      // Timeout is expected when the flip is still pending; keep polling.
+    }
   }
 
   g_active = (g_active + 1) % kFrameCount;
@@ -173,7 +212,7 @@ void ps4_pad_update(void) {
     return;
   }
 
-  OrbisPadData data;
+  OrbisPadData data{};
   if (scePadReadState(g_pad, &data) == 0) {
     g_buttons = (int)data.buttons;
   } else {
