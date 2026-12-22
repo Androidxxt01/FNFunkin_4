@@ -43,8 +43,6 @@ class PS4Platform extends LinuxPlatform
 		project.haxedefs.set("NATIVE_DIR", Path.combine(workspace, "ps4/haxe/native"));
 		project.haxedefs.set("PS4_LIME_PROJECT", limeProject);
 		project.haxedefs.set("NATIVE_TOOLKIT_PATH", Path.combine(limeProject, "project/lib"));
-		project.haxedefs.set("LIME_OPENGL_GLES2", "1");
-		project.haxedefs.set("LIME_GLAD", "1");
 	}
 
 	public override function build():Void

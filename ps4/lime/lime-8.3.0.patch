@@ -1,33 +1,30 @@
 diff --git a/project/Build.xml b/project/Build.xml
-index d863cb5..75644c7 100644
+index d863cb5..141232e 100644
 --- a/project/Build.xml
 +++ b/project/Build.xml
-@@ -16,19 +16,19 @@
- 	<set name="HXCPP_IOS_MIN_VERSION" value="16.0" if="iphone" />
+@@ -17,18 +17,18 @@
  	<setenv name="MACOSX_DEPLOYMENT_TARGET" value="11" if="mac" />
  
--	<set name="LIME_CAIRO" value="1" />
+ 	<set name="LIME_CAIRO" value="1" />
 -	<set name="LIME_EFSW" value="1" if="windows || mac || linux" />
--	<set name="LIME_FREETYPE" value="1" />
--	<set name="LIME_HARFBUZZ" value="1" />
-+	<set name="LIME_CAIRO" value="1" unless="ps4" />
 +	<set name="LIME_EFSW" value="1" if="windows || mac || linux" unless="ps4" />
-+	<set name="LIME_FREETYPE" value="1" unless="ps4" />
+ 	<set name="LIME_FREETYPE" value="1" />
+-	<set name="LIME_HARFBUZZ" value="1" />
 +	<set name="LIME_HARFBUZZ" value="1" unless="ps4" />
  	<set name="LIME_LZMA" value="1" />
 -	<set name="LIME_OGG" value="1" />
 -	<set name="LIME_OPUS" value="1" />
 -	<set name="LIME_DR_LIBS" value="1" />
 -	<set name="LIME_OPENAL" value="1" if="windows || linux || mac || android || iphone" />
+-	<set name="LIME_OPENGL" value="1" />
 +	<set name="LIME_OGG" value="1" unless="ps4" />
 +	<set name="LIME_OPUS" value="1" unless="ps4" />
 +	<set name="LIME_DR_LIBS" value="1" unless="ps4" />
 +	<set name="LIME_OPENAL" value="1" if="windows || linux || mac || android || iphone" unless="ps4" />
- 	<set name="LIME_OPENGL" value="1" />
++	<set name="LIME_OPENGL" value="1" unless="ps4" />
  	<set name="LIME_GLAD" value="1" if="LIME_OPENGL" unless="iphone" />
--	<set name="LIME_PIXMAN" value="1" />
+ 	<set name="LIME_PIXMAN" value="1" />
 -	<set name="LIME_SDL" value="1" />
-+	<set name="LIME_PIXMAN" value="1" unless="ps4" />
 +	<set name="LIME_SDL" value="1" unless="ps4" />
  	<set name="LIME_SDL_IMAGE" value="1" if="LIME_SDL" />
  	<set name="LIME_ZLIB" value="1" />
@@ -50,21 +47,20 @@ index d863cb5..75644c7 100644
  			<compilerflag value="-DLIME_OPENGL_GLES2" if="android || iphone" />
  			<compilerflag value="-DLIME_OPENGL" />
  
-@@ -181,6 +181,21 @@
+@@ -181,6 +181,20 @@
  
  		</section>
  
 +		<section if="ps4">
 +			<compilerflag value="-I${NATIVE_TOOLKIT_PATH}/../src" />
 +			<compilerflag value="-DLIME_PS4" />
-+			<compilerflag value="-DLIME_OPENGL_GLES2" />
 +			<compilerflag value="-I${OO_PS4_TOOLCHAIN}/include" />
 +			<compilerflag value="-I${NATIVE_TOOLKIT_PATH}" />
 +			<file name="src/backend/ps4/PS4Application.cpp" />
 +			<file name="src/backend/ps4/PS4Entropy.cpp" />
 +			<file name="src/backend/ps4/PS4System.cpp" />
 +			<file name="src/backend/ps4/PS4ThreadAtexit.cpp" />
-+			<file name="src/backend/ps4/PS4Font.cpp" />
++			<file name="src/backend/ps4/PS4Font.cpp" unless="LIME_FREETYPE" />
 +			<file name="src/backend/ps4/PS4Audio.cpp" />
 +			<file name="src/graphics/format/PS4ImageFormats.cpp" />
 +		</section>
@@ -72,7 +68,7 @@ index d863cb5..75644c7 100644
  		<section if="LIME_SDL_IMAGE">
  
  			<compilerflag value="-I${NATIVE_TOOLKIT_PATH}/sdl_image/include" />
-@@ -231,25 +246,26 @@
+@@ -231,25 +245,25 @@
  		<file name="src/math/Rectangle.cpp" />
  		<file name="src/math/Vector2.cpp" />
  		<file name="src/system/CFFIPointer.cpp" />
@@ -86,7 +82,6 @@ index d863cb5..75644c7 100644
 -		<file name="src/system/System.cpp" />
 +		<file name="src/system/Mutex.cpp" unless="ps4" />
 +		<file name="src/system/System.cpp" unless="ps4" />
-+		<file name="src/backend/ps4/PS4System.cpp" if="ps4" />
  		<file name="src/system/ValuePointer.cpp" />
 -		<file name="src/ui/Cursor.cpp" />
 -		<file name="src/ui/FileDialog.cpp" />
@@ -109,151 +104,128 @@ index d863cb5..75644c7 100644
  
  	</files>
  
-diff --git a/project/lib/glad-files.xml b/project/lib/glad-files.xml
-index 2393a0f..69a0311 100644
---- a/project/lib/glad-files.xml
-+++ b/project/lib/glad-files.xml
-@@ -4,9 +4,9 @@
+diff --git a/project/include/ui/Window.h b/project/include/ui/Window.h
+index 6a300d3..c57004d 100644
+--- a/project/include/ui/Window.h
++++ b/project/include/ui/Window.h
+@@ -29,6 +29,7 @@ namespace lime
+ 		virtual void Close() = 0;
+ 		virtual void ContextFlip() = 0;
+ 		virtual void ContextMakeCurrent() = 0;
++		virtual void SetCairoSurface(void *surface) {}
+ 		virtual void Focus() = 0;
+ 		virtual void *GetHandle() = 0;
+ 		virtual void *GetContext() = 0;
+diff --git a/project/lib/freetype-files.xml b/project/lib/freetype-files.xml
+index 139b48b..7fc9864 100644
+--- a/project/lib/freetype-files.xml
++++ b/project/lib/freetype-files.xml
+@@ -4,7 +4,7 @@
  
- 		<compilerflag value="-I${NATIVE_TOOLKIT_PATH}/glad/include" />
+ 		<section>
  
--		<file name="${NATIVE_TOOLKIT_PATH}/glad/src/gl.c" if="windows || mac || linux" />
-+		<file name="${NATIVE_TOOLKIT_PATH}/glad/src/gl.c" if="windows || mac || linux" unless="ps4" />
+-			<compilerflag value="-I${NATIVE_TOOLKIT_PATH}/harfbuzz/src" />
++			<compilerflag value="-I${NATIVE_TOOLKIT_PATH}/harfbuzz/src" if="LIME_HARFBUZZ" />
+ 			<compilerflag value="-I${NATIVE_TOOLKIT_PATH}/zlib" />
  
--		<file name="${NATIVE_TOOLKIT_PATH}/glad/src/gles2.c" if="android || rpi" />
-+		<file name="${NATIVE_TOOLKIT_PATH}/glad/src/gles2.c" if="android || rpi || ps4" />
+ 		</section>
+@@ -17,7 +17,7 @@
  
- 	</files>
+ 			<section>
  
-diff --git a/project/src/bindings/opengl/OpenGLBindings.cpp b/project/src/bindings/opengl/OpenGLBindings.cpp
-index 40a6bf6..540eee7 100644
---- a/project/src/bindings/opengl/OpenGLBindings.cpp
-+++ b/project/src/bindings/opengl/OpenGLBindings.cpp
-@@ -2,7 +2,17 @@
+-				<compilerflag value="-DFT_CONFIG_OPTION_USE_HARFBUZZ" />
++				<compilerflag value="-DFT_CONFIG_OPTION_USE_HARFBUZZ" if="LIME_HARFBUZZ" />
+ 				<compilerflag value="-DFT_CONFIG_OPTION_SYSTEM_ZLIB" />
  
- #include <hx/CFFIPrime.h>
- #include <map>
-+#ifndef LIME_PS4
- #include <SDL3/SDL.h>
-+#else
-+// Only EGL is needed for eglGetProcAddress. Pigletv2VSH.h pulls in
-+// GLES2/gl2ext.h, whose PFN* typedefs collide with glad's gles2.h.
-+#include <EGL/egl.h>
-+#include <orbis/libkernel.h>
-+#include <cstdarg>
-+#include <cstdint>
-+#include <cstdio>
-+#endif
- #include <string>
- #include <system/CFFIPointer.h>
- #include <system/Mutex.h>
-@@ -408,9 +418,74 @@ namespace lime
- 		glColorMask(red, green, blue, alpha);
+ 			</section>
+diff --git a/project/src/ExternalInterface.cpp b/project/src/ExternalInterface.cpp
+index b023763..21e20b8 100644
+--- a/project/src/ExternalInterface.cpp
++++ b/project/src/ExternalInterface.cpp
+@@ -1394,6 +1394,12 @@ namespace lime
+ 		((Window *)val_data(window))->ContextMakeCurrent();
  	}
  
-+#ifdef LIME_PS4
-+	// Shader compile diagnostics for Piglet. Writes to the kernel debug sink
-+	// (klog) and stderr, same as ps4Log in PS4Application.cpp.
-+	static void ps4ShaderLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-+	static void ps4ShaderLog(const char *fmt, ...)
++	void lime_window_set_cairo_surface(value window, value surface)
 +	{
-+		char line[1024];
-+		va_list args;
-+		va_start(args, fmt);
-+		int len = vsnprintf(line, sizeof(line), fmt, args);
-+		va_end(args);
-+		if (len <= 0)
-+		{
-+			return;
-+		}
-+		sceKernelDebugOutText(0, line);
-+		fputs(line, stderr);
-+		fflush(stderr);
++		Window *targetWindow = (Window *)val_data(window);
++		targetWindow->SetCairoSurface(val_is_null(surface) ? nullptr : (void *)val_data(surface));
 +	}
-+#endif
 +
- 	void lime_gl_compile_shader(int shader)
+ 	value lime_window_create(value application, int width, int height, int flags, HxString title)
  	{
-+#ifdef LIME_PS4
-+		void *compilePtr = (void *)(uintptr_t)glCompileShader;
-+		GLenum staleError = glGetError();
-+		ps4ShaderLog("[lime-ps4] glCompileShader=%p (%s) shader=%d glGetError(before)=0x%04x\n",
-+		             compilePtr, compilePtr ? "non-null" : "NULL", shader, (unsigned)staleError);
-+		if (!compilePtr)
-+		{
-+			return;
-+		}
-+
- 		glCompileShader(shader);
-+		GLenum compileError = glGetError();
-+
-+		GLint shaderType = 0, compileStatus = -1, logLength = -1, sourceLength = -1;
-+		glGetShaderiv(shader, GL_SHADER_TYPE, &shaderType);
-+		glGetShaderiv(shader, GL_COMPILE_STATUS, &compileStatus);
-+		glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &logLength);
-+		glGetShaderiv(shader, GL_SHADER_SOURCE_LENGTH, &sourceLength);
-+		ps4ShaderLog("[lime-ps4] shader %d type=0x%04x compile_status=%d info_log_length=%d source_length=%d glGetError(after compile)=0x%04x\n",
-+		             shader, (unsigned)shaderType, (int)compileStatus, (int)logLength, (int)sourceLength, (unsigned)compileError);
-+
-+		char logBuf[512];
-+		logBuf[0] = '\0';
-+		GLsizei logWritten = 0;
-+		if (glGetShaderInfoLog)
-+		{
-+			glGetShaderInfoLog(shader, (GLsizei)sizeof(logBuf), &logWritten, logBuf);
-+		}
-+		logBuf[sizeof(logBuf) - 1] = '\0';
-+		ps4ShaderLog("[lime-ps4] glGetShaderInfoLog returned %d bytes: %s\n", (int)logWritten, logBuf);
-+
-+		char sourceBuf[301];
-+		sourceBuf[0] = '\0';
-+		GLsizei sourceWritten = 0;
-+		if (glGetShaderSource)
-+		{
-+			glGetShaderSource(shader, (GLsizei)sizeof(sourceBuf), &sourceWritten, sourceBuf);
-+		}
-+		sourceBuf[sizeof(sourceBuf) - 1] = '\0';
-+		ps4ShaderLog("[lime-ps4] shader source (first %d chars of %d):\n%s\n",
-+		             (int)sourceWritten, (int)sourceLength, sourceBuf);
-+		ps4ShaderLog("[lime-ps4] glGetError(after diagnostics)=0x%04x\n", (unsigned)glGetError());
-+#else
-+		glCompileShader(shader);
-+#endif
- 	}
+ 		Window *window = MakeWindow((Application *)val_data(application), width, height, flags, hxs_utf8(title, nullptr));
+@@ -1971,6 +1977,7 @@ namespace lime
+ 	DEFINE_PRIME1v(lime_window_close);
+ 	DEFINE_PRIME1v(lime_window_context_flip);
+ 	DEFINE_PRIME1v(lime_window_context_make_current);
++	DEFINE_PRIME2v(lime_window_set_cairo_surface);
+ 	DEFINE_PRIME5(lime_window_create);
+ 	DEFINE_PRIME2v(lime_window_event_manager_register);
+ 	DEFINE_PRIME1v(lime_window_focus);
+diff --git a/src/lime/_internal/backend/native/NativeCFFI.hx b/src/lime/_internal/backend/native/NativeCFFI.hx
+index bb2b753..a69c8f6 100644
+--- a/src/lime/_internal/backend/native/NativeCFFI.hx
++++ b/src/lime/_internal/backend/native/NativeCFFI.hx
+@@ -154,6 +154,7 @@ class NativeCFFI
+ 	private static var lime_window_close = new cpp.Callable<cpp.Object->cpp.Void>(cpp.Prime._loadPrime("lime", "lime_window_close", "ov", false));
+ 	private static var lime_window_context_flip = new cpp.Callable<cpp.Object->cpp.Void>(cpp.Prime._loadPrime("lime", "lime_window_context_flip", "ov", false));
+ 	private static var lime_window_context_make_current = new cpp.Callable<cpp.Object->cpp.Void>(cpp.Prime._loadPrime("lime", "lime_window_context_make_current", "ov", false));
++	private static var lime_window_set_cairo_surface = new cpp.Callable<cpp.Object->cpp.Object->cpp.Void>(cpp.Prime._loadPrime("lime", "lime_window_set_cairo_surface", "oov", false));
+ 	private static var lime_window_create = new cpp.Callable<cpp.Object->Int->Int->Int->String->cpp.Object>(cpp.Prime._loadPrime("lime", "lime_window_create", "oiiiso", false));
+ 	private static var lime_window_focus = new cpp.Callable<cpp.Object->cpp.Void>(cpp.Prime._loadPrime("lime", "lime_window_focus", "ov", false));
+ 	private static var lime_window_get_handle = new cpp.Callable<cpp.Object->Float>(cpp.Prime._loadPrime("lime", "lime_window_get_handle", "od", false));
+@@ -331,6 +332,7 @@ class NativeCFFI
+ 	private static var lime_window_close = CFFI.load("lime", "lime_window_close", 1);
+ 	private static var lime_window_context_flip = CFFI.load("lime", "lime_window_context_flip", 1);
+ 	private static var lime_window_context_make_current = CFFI.load("lime", "lime_window_context_make_current", 1);
++	private static var lime_window_set_cairo_surface = CFFI.load("lime", "lime_window_set_cairo_surface", 2);
+ 	private static var lime_window_create = CFFI.load("lime", "lime_window_create", 5);
+ 	private static var lime_window_focus = CFFI.load("lime", "lime_window_focus", 1);
+ 	private static var lime_window_get_handle = CFFI.load("lime", "lime_window_get_handle", 1);
+diff --git a/src/lime/_internal/backend/native/NativeWindow.hx b/src/lime/_internal/backend/native/NativeWindow.hx
+index 97e3c69..cfc1b78 100644
+--- a/src/lime/_internal/backend/native/NativeWindow.hx
++++ b/src/lime/_internal/backend/native/NativeWindow.hx
+@@ -9,6 +9,11 @@ import lime.graphics.Image;
+ import lime.graphics.ImageBuffer;
+ import lime.graphics.OpenGLRenderContext;
+ import lime.graphics.RenderContext;
++#if ps4
++import lime.graphics.cairo.Cairo;
++import lime.graphics.cairo.CairoFormat;
++import lime.graphics.cairo.CairoImageSurface;
++#end
+ import lime.math.Rectangle;
+ import lime.math.Vector2;
+ import lime.system.CFFI;
+@@ -132,6 +137,18 @@ class NativeWindow
+ 		var context = new RenderContext();
+ 		context.window = parent;
  
- 	void lime_gl_compressed_tex_image_2d(int target, int level, int internalformat, int width, int height, int border, int imageSize, double data)
-@@ -2115,8 +2190,31 @@ namespace lime
- #if defined(LIME_GLAD)
++		#if ps4
++		// PS4 renders into a Cairo ARGB32 image surface and presents it through
++		// SceVideoOut; there is no Piglet or EGL context on this path.
++		var surface = CairoImageSurface.new(CairoFormat.ARGB32, parent.__width, parent.__height);
++		var cairo = new Cairo(surface);
++		#if (!macro && lime_cffi)
++		NativeCFFI.lime_window_set_cairo_surface(handle, surface);
++		#end
++		context.cairo = cairo;
++		context.type = CAIRO;
++		context.version = Cairo.versionString;
++		#else
+ 		var gl = new NativeOpenGLRenderContext();
  
- #ifdef LIME_OPENGL_GLES2
-+#ifdef LIME_PS4
-+			int gladResult = gladLoadGLES2((GLADloadfunc)eglGetProcAddress);
-+			void *pigletBinaryProc = (void *)(uintptr_t)eglGetProcAddress("glPigletGetShaderBinarySCE");
-+			ps4ShaderLog("[lime-ps4] gladLoadGLES2=%d glCompileShader=%p glShaderSource=%p glGetShaderInfoLog=%p glGetShaderSource=%p glGetShaderiv=%p glShaderBinary=%p glPigletGetShaderBinarySCE=%p\n",
-+			             gladResult,
-+			             (void *)(uintptr_t)glCompileShader,
-+			             (void *)(uintptr_t)glShaderSource,
-+			             (void *)(uintptr_t)glGetShaderInfoLog,
-+			             (void *)(uintptr_t)glGetShaderSource,
-+			             (void *)(uintptr_t)glGetShaderiv,
-+			             (void *)(uintptr_t)glShaderBinary,
-+			             pigletBinaryProc);
-+			if (glGetIntegerv)
-+			{
-+				GLint binaryFormats = -1;
-+				GLint programBinaryFormats = -1;
-+				glGetIntegerv(GL_NUM_SHADER_BINARY_FORMATS, &binaryFormats);
-+				glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &programBinaryFormats);
-+				ps4ShaderLog("[lime-ps4] GL_NUM_SHADER_BINARY_FORMATS=%d GL_NUM_PROGRAM_BINARY_FORMATS=%d glGetError=0x%04x\n",
-+				             (int)binaryFormats, (int)programBinaryFormats, (unsigned)glGetError());
-+			}
-+#else
- 			gladLoadGLES2((GLADloadfunc)SDL_GL_GetProcAddress);
- #endif
-+#endif
+ 		#if lime_opengl
+@@ -153,6 +170,7 @@ class NativeWindow
+ 		{
+ 			GL.context = gl;
+ 		}
++		#end
  
- #ifdef LIME_OPENGL_GL
- 			gladLoadGL((GLADloadfunc)SDL_GL_GetProcAddress);
+ 		contextAttributes.type = context.type;
+ 		context.attributes = contextAttributes;
 diff --git a/src/lime/tools/Platform.hx b/src/lime/tools/Platform.hx
 index 1838ba0..75fb5df 100644
 --- a/src/lime/tools/Platform.hx

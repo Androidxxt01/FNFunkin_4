@@ -647,3 +647,123 @@ existe no firmware atual (caminho 2).
 18. Se o Cairo performar: manter BLITTING e shaders desligados; efeitos podem voltar depois via CPU (`BitmapData`). (opcional)
 19. Total estimado: 16–30 h + iterações no console; risco principal: performance e cobertura BETA do `CairoRenderer`. (—)
 20. Alternativa descartada por ora: Piglet + blobs pré-compilados (captura offline com Shacc); exige console/ambiente com Shacc.
+
+## Fase A implementada: Cairo/software → SceVideoOut
+
+Implementação da Fase A do plano acima: o app não usa mais Piglet/EGL/GL.
+O OpenFL/Flixel desenha em uma `CairoImageSurface` ARGB32 via
+`CairoRenderer` (em modo `BLITTING`) e o `ContextFlip` copia o buffer para
+os backbuffers 1920×1080 do `SceVideoOut`.
+
+### O que mudou
+
+- **Patch do Lime (`ps4/lime/lime-8.3.0.patch`, 8 arquivos):**
+  - `LIME_CAIRO`/`LIME_PIXMAN`/`LIME_FREETYPE` ficam ligados também no
+    `ps4`; `LIME_HARFBUZZ` continua desligado (`unless="ps4"`), e
+    `PS4Font.cpp` (stub) só entra `unless="LIME_FREETYPE"`, então o
+    `src/text/Font.cpp` real (FreeType) é compilado.
+  - `project/lib/freetype-files.xml`: include e
+    `-DFT_CONFIG_OPTION_USE_HARFBUZZ` condicionados a `LIME_HARFBUZZ`;
+    zlib continua incondicional.
+  - `LIME_OPENGL` com `unless="ps4"` desliga todo o bloco GL/glad no PS4
+    (sem `-DLIME_OPENGL_GLES2`, sem `glad`/`OpenGLBindings.cpp`). O patch
+    não mexe mais nesses dois arquivos.
+  - `Window.h`: `virtual void SetCairoSurface(void *surface) {}`;
+    `ExternalInterface.cpp`: prime `lime_window_set_cairo_surface`
+    (`oov`); `NativeCFFI.hx`: declaração C++ e `CFFI.load` do prime.
+  - `NativeWindow.hx`: ramo `#if ps4` cria
+    `CairoImageSurface.new(ARGB32, width, height)` + `new Cairo(surface)`,
+    chama `NativeCFFI.lime_window_set_cairo_surface(handle, surface)` e
+    preenche `context.type = CAIRO`, `context.cairo` e
+    `context.version = Cairo.versionString`; a criação de
+    `NativeOpenGLRenderContext`/`GL` fica no `#else`.
+  - `Build.xml`: mantém a seção `ps4` (PS4Application/Entropy/System/
+    ThreadAtexit/Font condicional/Audio/ImageFormats), `-I` do include do
+    Lime apontando para `${NATIVE_TOOLKIT_PATH}/../include` e
+    `-I.../src`; `PS4System.cpp` aparece uma única vez.
+- **`ps4/lime/PS4Application.cpp`:** backend reescrito sem Piglet, EGL ou
+  GL:
+  - mantém a ordem de módulos do sistema, `scePadInit` com prioridade
+    700, `sceSystemServiceHideSplashScreen`, o interpose de `_exit` e a
+    saída por `sceSystemServiceLoadExec("exit", nullptr)`;
+  - `PS4Window` abre `SceVideoOut`, aloca dois buffers 1920×1080×4 em
+    memória direta (2 MiB de alinhamento, `0x33` no mapeamento) e
+    registra com `sceVideoOutSetBufferAttribute(..., 0x80000000, 1, 0,
+    1920, 1080, 1920)`, como o `ps4_native.cpp`;
+  - `ContextFlip()` faz `cairo_surface_flush`, amplia por vizinho mais
+    próximo da superfície Cairo para o backbuffer ativo (com
+    `dst = src | 0xFF000000` para forçar alpha opaco; B,G,R,A do Cairo
+    ARGB32 casam com o formato `0x80000000`), submete
+    `sceVideoOutSubmitFlip(..., ORBIS_VIDEO_OUT_FLIP_VSYNC, frameId)` e
+    espera o flip via `sceVideoOutGetFlipStatus` + `sceKernelWaitEqueue`;
+  - `ContextMakeCurrent` é no-op; `GetWidth`/`GetHeight` devolvem a
+    resolução de render; `GetContext` devolve a superfície Cairo;
+  - resolução de render: padrão 1280×720 (vinda do `project.xml`);
+    `FUNKIN_PS4_RENDER=WxH` sobrescreve se `64..1920 × 64..1080`; valor
+    inválido loga `[lime-ps4] invalid FUNKIN_PS4_RENDER=...` e mantém o
+    padrão. A saída continua 1920×1080;
+  - log a cada 2 s via `sceKernelDebugOutText`:
+    `[lime-ps4] frame avg X.XX ms (render Y.YY ms), Z.Z fps over N frames`
+    (tempo total do loop e trecho do `RenderEvent::Dispatch`, que inclui
+    a espera do flip; fps calculado pelo tempo real decorrido).
+- **Demo (`ps4/flixel`):**
+  - `project.xml`: janela 1280×720, 60 fps, `<assets path="assets"
+    embed="true" />`;
+  - `assets/bfIcon.png` copiado de
+    `assets/preload/images/charSelect/bfIcon.png` e embarcado no
+    executável (sem I/O de arquivo em runtime);
+  - `Main.hx`: `FlxGame(0, 0, GameState)` usa o tamanho da janela;
+    `GameState` carrega o asset com
+    `FlxG.assets.getBitmapData("assets/bfIcon.png")` e cai para
+    `makeGraphic` se nulo; setas do controle (remapeadas no
+    `pollPad`) movem o sprite; Options encerra;
+  - `@:buildXml` inclui `lime`, `native-toolkit-cairo`,
+    `native-toolkit-pixman`, `native-toolkit-freetype`, `zlib` e `lzma`
+    (sem glad).
+- **Toolchain/config:** `ps4-toolchain.xml` sem
+  `-lScePigletv2VSH`/`-lScePrecompiledShaders`; `PS4Platform.hx` sem os
+  haxedefs `LIME_OPENGL_GLES2`/`LIME_GLAD`; o workflow inclui
+  `ps4/flixel/assets/**` nas duas chaves `hashFiles` do cache.
+
+### Limitações conhecidas desta fase
+
+- Flixel roda em `BLITTING` (`FlxG.initRenderMethod` escolhe BLITTING
+  para contexto Cairo); `shader`/`filters` são ignorados pelo
+  `CairoRenderer`: ficam de fora, por ora, `BlueFade`, `ScreenWipe`,
+  blur/glow/outline/HSV/ColorSwap/máscaras/`InverseDots`,
+  `RetroCameraFade`, filtros de CharSelect/CapsuleText e os `.frag` de
+  scripts. Bitmap/vetor, alpha, matriz, blend modes do Cairo e
+  `colorTransform` continuam.
+- Sem áudio neste ciclo.
+- FreeType está compilado e o `Font.cpp` real entra no lugar do stub,
+  mas o demo ainda não desenha texto; HarfBuzz segue fora.
+- Render em 1280×720 (ou `FUNKIN_PS4_RENDER`) ampliado por vizinho mais
+  próximo para 1080p — bindings de shader/GL não existem mais no PS4.
+
+### Verificação local (sem console)
+
+- `clang++ --target=x86_64-pc-freebsd12-elf -fsyntax-only` (com
+  `-DLIME_PS4 -DLIME_CAIRO -DLIME_FREETYPE -DSTATIC_LINK` e os includes
+  dos submódulos) OK em `PS4Application.cpp`, `PS4System.cpp`,
+  `PS4Audio.cpp`, `PS4ImageFormats.cpp`, `PS4Entropy.cpp`,
+  `PS4ThreadAtexit.cpp`, `Font.cpp`, `CairoBindings.cpp` e
+  `ExternalInterface.cpp`.
+- Pré-compilação verificada dos 203 objetos de cairo/pixman/freetype com
+  o alvo PS4 e o patch aplicado; patch do Lime validado com
+  `git apply --check --reverse`.
+- O Haxe/hxcpp completo e o empacotamento rodam no CI (`ps4-haxe`);
+  ainda falta o teste no console.
+
+### Próximo teste no console
+
+1. Instalar o PKG do próximo build (CI) e abrir o app.
+2. Conferir no klog: `[lime-ps4] render resolution 1280x720 (output
+   1920x1080)`, `[lime-ps4] cairo surface 1280x720 stride 5120 ->
+   output 1920x1080`, `[lime-ps4] video out ready: ...`, e a cada 2 s
+   `[lime-ps4] frame avg ... ms (render ... ms), ... fps over ... frames`.
+3. Na tela: fundo azul e o `bfIcon`; setas do controle movem o sprite;
+   Options sai sem `CE-34878-0` (log `[lime-ps4] exit(0):
+   sceSystemServiceLoadExec("exit")`).
+4. Se o FPS estiver baixo, testar outra resolução de render (se o
+   ambiente de launch permitir definir `FUNKIN_PS4_RENDER`, p.ex.
+   `960x540`); o VideoOut continua em 1080p.
