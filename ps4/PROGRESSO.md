@@ -934,3 +934,80 @@ mapear o que ainda pode quebrar. Sem rebuild completo neste ciclo.
    com `si_addr`, `rip`, registradores e `SIGNAL last milestone: ...`; o
    último milestone aponta o estágio exato (ex.: `assets: ...` antes do
    primeiro frame).
+
+## Crash pós-"render resolution": PRX_NOT_RESOLVED_FUNCTION (libSceVideoOut)
+
+O klog de 2026-12-21 22:31 (build `c0b57bb50`, antes de `1232e5bfa`)
+mostra o app morrendo logo depois de
+`[lime-ps4] render resolution 1280x720 (output 1920x1080)` com:
+
+- `# exception: 0xa0020101 (PRX_NOT_RESOLVED_FUNCTION)`
+- `=== Call to unpatched function is detected!!! ===`
+  - `Module Path: /app0/eboot.bin`
+  - `Caller Address: 0x0000000000f9bd10`
+  - `Required Module Name: libSceVideoOut`
+  - `Required Function NID: 0x529DFA3D393AF3B1`
+
+### Causa
+
+- No `out/Main` do artifact `50941669521` (run do `c0b57bb50`), o texto
+  carrega em `0x400000`; `0xf9bd10 - 0x400000 = 0xb9bd10` é
+  `sceVideoOutOpen@plt` (conferido com `llvm-objdump`), e o primeiro frame
+  do backtrace (`0xca08b7 - 0x400000 = 0x8a08b7`) cai em
+  `lime::MakeWindow`. Ou seja: a primeira função chamada depois do log é
+  `sceVideoOutOpen`, a primeira do `createVideoOut()`.
+- A lista `dynamic libraries` do klog não tem `libSceVideoOut.sprx`
+  (nem `libSceNet.sprx`). O `DT_NEEDED` do ELF pede `libSceVideoOut.so`,
+  mas o loader do sandbox não carrega o módulo sozinho; o stub da PLT fica
+  "unpatched" e o primeiro call vira a exceção 0xa0020101.
+- Auditoria dos imports: `llvm-readelf --dyn-syms` no `out/Main` dá 122
+  símbolos `UND` no `c0b57bb50` (123 no `1232e5bfa`, que soma
+  `sigaltstack`). Cruzando com as exportações dos stubs do toolchain
+  (`/tmp/opencode/oo-libs/OpenOrbis/PS4Toolchain/lib/*.so`) e com os
+  módulos carregados no klog (`libkernel`, `libkernel_sys`,
+  `libSceLibcInternal`, `libSceSysmodule`, `libSceRandom`, `libSceIpmi`,
+  `libSceRegMgr`, `libSceSystemService`, `libSceSysCore`, `libSceMbus`,
+  `libSceUserService`, `libSceAudioOut`, `libScePad`), só 8 imports não
+  têm exportador em módulo carregado:
+  - `libSceVideoOut`: `sceVideoOutOpen`, `sceVideoOutAddFlipEvent`,
+    `sceVideoOutSetBufferAttribute`, `sceVideoOutRegisterBuffers`,
+    `sceVideoOutSetFlipRate`, `sceVideoOutSubmitFlip`,
+    `sceVideoOutGetFlipStatus`;
+  - `libSceNet`: `sceNetGetDnsInfo`.
+  Todo o resto resolve em `libkernel.so`/`libkernel_sys.so` ou nos módulos
+  carregados; nada importa de `libSceFios2`, `libSceRtc` ou
+  `libSceShellCoreUtil`.
+
+### Correção (`ps4/lime/PS4Application.cpp`)
+
+- Novo helper `loadInternalSysmodule()` chamando
+  `sceSysmoduleLoadModuleInternal`, com log
+  `[lime-ps4] internal <NOME> module: 0x...` e milestone. Em
+  `CreateApplication()`, logo depois de `SYSTEM_SERVICE`, carrega:
+  - `ORBIS_SYSMODULE_INTERNAL_VIDEO_OUT` (`0x80000022`);
+  - `ORBIS_SYSMODULE_INTERNAL_NET` (`0x8000001C`).
+- Se o load interno falhar (`< 0`), `loadSystemModules()` tenta o fallback
+  por path: `<sandbox>/common/lib/libSceVideoOut.sprx` e
+  `libSceNet.sprx`, pelo mesmo `loadModule()` que já carrega
+  `libScePad`/`libSceUserService` etc.
+- `createVideoOut()` agora grava milestone imediatamente antes de cada
+  chamada (`VideoOut: calling sceVideoOutOpen`,
+  `... sceKernelCreateEqueue`, `... sceVideoOutAddFlipEvent`,
+  `... sceKernelGetDirectMemorySize`, `... sceKernelAllocateDirectMemory`,
+  `... sceKernelMapDirectMemory`, `... sceVideoOutSetBufferAttribute`,
+  `... sceVideoOutRegisterBuffers`, `... sceVideoOutSetFlipRate`) e depois
+  do retorno. Assim o próximo klog aponta a função exata, mesmo que a
+  exceção não passe pelo handler de sinais.
+- O handler de crash já instalado em `1232e5bfa` continua imprimindo
+  `[lime-ps4] SIGNAL last milestone: <texto>`; o klog acima é do build
+  anterior (por isso só mostra `render resolution` sem o prefixo
+  `milestone:`). No próximo build, cada milestone também é emitido ao vivo
+  (`[lime-ps4] milestone: ...`).
+
+### Verificação local
+
+- `clang++ --target=x86_64-pc-freebsd12-elf -fsyntax-only` com as flags do
+  build PS4: OK em `PS4Application.cpp` (sem warnings novos).
+- `llvm-objdump`/`llvm-readelf` no artifact `50947437569` e no artifact
+  `50941669521`: imports e endereços conferidos.
+- Sem alteração no patch do Lime; falta o teste no console com o PKG novo.

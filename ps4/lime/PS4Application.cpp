@@ -403,23 +403,39 @@ static int32_t loadModule(const char *path) {
   return handle;
 }
 
+static int32_t loadInternalSysmodule(enum OrbisSysModuleInternal id, const char *label) {
+  const int32_t rc = (int32_t)sceSysmoduleLoadModuleInternal(id);
+  if (rc < 0)
+    ps4Log("[lime-ps4] internal %s module failed: 0x%08x\n", label, (uint32_t)rc);
+  else
+    ps4Log("[lime-ps4] internal %s module: 0x%08x\n", label, (uint32_t)rc);
+  return rc;
+}
+
+static void loadModuleByName(const char *dir, const char *name) {
+  char path[320];
+  const int n = snprintf(path, sizeof(path), "%s/%s.sprx", dir, name);
+  if (n <= 0 || (size_t)n >= sizeof(path)) {
+    ps4Log("[lime-ps4] module path truncated for %s; skipping\n", name);
+    return;
+  }
+  loadModule(path);
+}
+
 // Same system modules the OpenOrbis sample links and the working PS4 ports
 // load first. Failures are logged and ignored: the ELF already pulls in what
-// it links, this just fixes the load order.
-static void loadSystemModules(const char *dir) {
+// it links, this just fixes the load order. libSceVideoOut and libSceNet are
+// loaded through sceSysmoduleLoadModuleInternal in CreateApplication; the
+// path load here is the fallback when that call fails (DT_NEEDED alone does
+// not load them: the first imported call traps with 0xa0020101).
+static void loadSystemModules(const char *dir, bool fallbackVideoOut, bool fallbackNet) {
   static const char *const names[] = {
     "libSceSysCore", "libSceMbus", "libSceIpmi", "libSceSystemService",
     "libSceUserService", "libSceAudioOut", "libScePad",
   };
-  char path[320];
-  for (const char *name : names) {
-    int n = snprintf(path, sizeof(path), "%s/%s.sprx", dir, name);
-    if (n <= 0 || (size_t)n >= sizeof(path)) {
-      ps4Log("[lime-ps4] module path truncated for %s; skipping\n", name);
-      continue;
-    }
-    loadModule(path);
-  }
+  for (const char *name : names) loadModuleByName(dir, name);
+  if (fallbackVideoOut) loadModuleByName(dir, "libSceVideoOut");
+  if (fallbackNet) loadModuleByName(dir, "libSceNet");
 }
 
 // Strict "WxH" parser: digits only, no sign, no trailing characters, and the
@@ -478,27 +494,34 @@ static void resolveRenderSize(int requestedW, int requestedH) {
 // leaves presentation unusable is logged and turns into a clean exit from
 // MakeWindow().
 static bool createVideoOut() {
+  ps4Milestone("VideoOut: calling sceVideoOutOpen");
   s_video = sceVideoOutOpen(ORBIS_VIDEO_USER_MAIN, ORBIS_VIDEO_OUT_BUS_MAIN, 0, 0);
   if (s_video < 0) {
     ps4Log("[lime-ps4] sceVideoOutOpen failed: 0x%08x\n", (uint32_t)s_video);
     return false;
   }
+  ps4Milestone("VideoOut: opened handle %d", s_video);
 
+  ps4Milestone("VideoOut: calling sceKernelCreateEqueue");
   int32_t rc = sceKernelCreateEqueue(&s_flipQueue, "fnf ps4 flip queue");
   if (rc < 0) {
     ps4Log("[lime-ps4] sceKernelCreateEqueue failed: 0x%08x\n", (uint32_t)rc);
     return false;
   }
+  ps4Milestone("VideoOut: flip queue %p", (void *)s_flipQueue);
 
+  ps4Milestone("VideoOut: calling sceVideoOutAddFlipEvent");
   rc = sceVideoOutAddFlipEvent(s_flipQueue, s_video, 0);
   if (rc < 0) {
     ps4Log("[lime-ps4] sceVideoOutAddFlipEvent failed: 0x%08x\n", (uint32_t)rc);
     return false;
   }
+  ps4Milestone("VideoOut: flip event registered");
 
   const size_t frameBytes = (size_t)kOutputWidth * kOutputHeight * 4;
   s_directMemSize = (frameBytes * kFrameCount + kAlign - 1) & ~(kAlign - 1);
 
+  ps4Milestone("VideoOut: calling sceKernelGetDirectMemorySize");
   const off_t directTotal = (off_t)sceKernelGetDirectMemorySize();
   if (directTotal <= 0 || (uint64_t)directTotal < (uint64_t)s_directMemSize) {
     ps4Log("[lime-ps4] direct memory too small: need %u bytes, have %lld\n",
@@ -506,6 +529,8 @@ static bool createVideoOut() {
     return false;
   }
 
+  ps4Milestone("VideoOut: calling sceKernelAllocateDirectMemory (%u bytes)",
+               (unsigned)s_directMemSize);
   rc = sceKernelAllocateDirectMemory(0, directTotal, s_directMemSize,
                                      kAlign, 3, &s_directMemOff);
   if (rc < 0) {
@@ -514,6 +539,7 @@ static bool createVideoOut() {
     return false;
   }
 
+  ps4Milestone("VideoOut: calling sceKernelMapDirectMemory");
   rc = sceKernelMapDirectMemory(&s_videoMem, s_directMemSize, 0x33, 0, s_directMemOff, kAlign);
   if (rc < 0 || s_videoMem == nullptr) {
     ps4Log("[lime-ps4] sceKernelMapDirectMemory failed: 0x%08x (base %p)\n",
@@ -529,14 +555,17 @@ static bool createVideoOut() {
   ps4Milestone("VideoOut: direct memory mapped (%u MiB, base %p)",
                (unsigned)(s_directMemSize >> 20), s_videoMem);
 
+  ps4Milestone("VideoOut: calling sceVideoOutSetBufferAttribute");
   sceVideoOutSetBufferAttribute(&s_attr, 0x80000000, 1, 0, kOutputWidth, kOutputHeight, kOutputWidth);
 
+  ps4Milestone("VideoOut: calling sceVideoOutRegisterBuffers");
   rc = sceVideoOutRegisterBuffers(s_video, 0, (void **)s_frameBuffers, kFrameCount, &s_attr);
   if (rc != 0) {
     ps4Log("[lime-ps4] sceVideoOutRegisterBuffers failed: 0x%08x\n", (uint32_t)rc);
     return false;
   }
 
+  ps4Milestone("VideoOut: calling sceVideoOutSetFlipRate");
   rc = sceVideoOutSetFlipRate(s_video, 0);
   if (rc < 0) {
     // Not fatal: without a flip rate the driver falls back to its default,
@@ -874,16 +903,22 @@ Application *CreateApplication() {
   ps4InstallSignalHandlers(false);
   ps4Milestone("create application");
 
-  int32_t sys = (int32_t)sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SYSTEM_SERVICE);
-  if (sys < 0)
-    ps4Log("[lime-ps4] internal SYSTEM_SERVICE module failed: 0x%08x (continuing)\n", (uint32_t)sys);
-  else
-    ps4Log("[lime-ps4] internal SYSTEM_SERVICE module: 0x%08x\n", (uint32_t)sys);
+  int32_t sys = loadInternalSysmodule(ORBIS_SYSMODULE_INTERNAL_SYSTEM_SERVICE, "SYSTEM_SERVICE");
   ps4Milestone("internal system service module: 0x%08x", (uint32_t)sys);
+
+  // libSceVideoOut and libSceNet are imported directly (sceVideoOut*,
+  // sceNetGetDnsInfo) but DT_NEEDED does not get them loaded in the app
+  // sandbox: the first sceVideoOut call traps 0xa0020101
+  // PRX_NOT_RESOLVED_FUNCTION ("call to unpatched function") unless the
+  // module is loaded first. Load both explicitly before any use.
+  const int32_t videoOutModule = loadInternalSysmodule(ORBIS_SYSMODULE_INTERNAL_VIDEO_OUT, "VIDEO_OUT");
+  ps4Milestone("internal video out module: 0x%08x", (uint32_t)videoOutModule);
+  const int32_t netModule = loadInternalSysmodule(ORBIS_SYSMODULE_INTERNAL_NET, "NET");
+  ps4Milestone("internal net module: 0x%08x", (uint32_t)netModule);
 
   char dir[256];
   if (moduleDir(dir, sizeof(dir)))
-    loadSystemModules(dir);
+    loadSystemModules(dir, videoOutModule < 0, netModule < 0);
   else
     ps4Log("[lime-ps4] moduleDir failed; skipping system module preload\n");
   ps4Milestone("system modules loaded");
