@@ -216,7 +216,7 @@ jobs:
           # keeps waiting. Run the build in its own session, stream its log,
           # and kill the whole process group on the first compiler/linker
           # error or at the wall-clock guard (the step timeout is 90 min).
-          setsid haxelib run lime build ps4 -verbose -nocffi > "$build_log" 2>&1 &
+          setsid haxelib run lime build ps4 -debug -verbose -nocffi > "$build_log" 2>&1 &
           build_pid=$!
           build_pgid="$(ps -o pgid= -p "$build_pid" | tr -d '[:space:]')"
           if [ "$build_pgid" != "$build_pid" ]; then
@@ -281,7 +281,9 @@ jobs:
 
       - name: Package HaxeFlixel PS4 demo
         working-directory: ps4/haxe
-        run: make -j"$(nproc)" all LIME_ELF="$GITHUB_WORKSPACE/ps4/flixel/build/ps4/obj/ApplicationMain"
+        run: |
+          make -j"$(nproc)" all LIME_ELF="$GITHUB_WORKSPACE/ps4/flixel/build/ps4/obj/ApplicationMain-debug"
+          readelf -S out/Main | grep -q '\.debug_info'
 
       - name: Upload PKG artifact
         uses: actions/upload-artifact@v4

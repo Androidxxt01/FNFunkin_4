@@ -1277,3 +1277,15 @@ Command not found : f
    `exit(0): sceSystemServiceKillApp(appId=0x..., how=-1) -> 0x0` (ou pelo
    menos outro retorno, sem `[AppMgr] Exit spawn failed ... ELF path=exit`),
    com o shell voltando à UI sem `CE-34878-0`.
+
+## Build `-debug` e ELF com DWARF no `ps4-haxe.yml` (2026-12-26)
+
+- `.github/workflows/ps4-haxe.yml`:
+  - `haxelib run lime build ps4 -debug -verbose -nocffi` (ativa `-debug` no
+    Haxe/hxcpp e `-g` no `ps4-toolchain.xml`, gerando `ApplicationMain-debug`
+    com DWARF e stack traces Haxe);
+  - `LIME_ELF` aponta para `ps4/flixel/build/ps4/obj/ApplicationMain-debug` e o
+    passo de empacotamento valida `.debug_info` em `ps4/haxe/out/Main` via
+    `readelf -S`, mantendo o ELF com símbolos no artifact `ps4-haxe`.
+- Renderizador Cairo inalterado; aguardando o `klog` do run `51962115251`
+  (`a7a6e537f`) ou deste build `-debug`.
