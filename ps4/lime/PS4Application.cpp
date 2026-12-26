@@ -33,6 +33,7 @@
 #include <signal.h>
 #include <unistd.h>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -93,9 +94,113 @@ static char s_milestone[2][kMilestoneSize] = {
 };
 static uint32_t s_milestoneActive = 0;
 
-static const int kHandledSignals[] = {SIGSEGV, SIGSYS, SIGBUS, SIGILL, SIGABRT, SIGFPE};
-static const char *const kHandledSignalNames[] = {"SIGSEGV", "SIGSYS", "SIGBUS", "SIGILL", "SIGABRT", "SIGFPE"};
+// The PS4 kernel is FreeBSD, but OpenOrbis' <bits/signal.h> carries Linux
+// signal numbers and SA_* flags. Install the handlers with the values the
+// kernel actually reads: SA_SIGINFO=4 is SA_RESETHAND on FreeBSD, so the old
+// handler was called old-style with garbage in info/context.
+static constexpr int kFreeBsdSigIll = 4;
+static constexpr int kFreeBsdSigAbrt = 6;
+static constexpr int kFreeBsdSigFpe = 8;
+static constexpr int kFreeBsdSigBus = 10;
+static constexpr int kFreeBsdSigSegv = 11;
+static constexpr int kFreeBsdSigSys = 12;
+static constexpr int kFreeBsdSigPipe = 13;
+static constexpr int kFreeBsdSaOnStack = 0x0001;
+static constexpr int kFreeBsdSaSigInfo = 0x0040;
+
+static const int kHandledSignals[] = {kFreeBsdSigSegv, kFreeBsdSigSys, kFreeBsdSigBus,
+                                      kFreeBsdSigIll,  kFreeBsdSigAbrt, kFreeBsdSigFpe};
+static const char *const kHandledSignalNames[] = {"SIGSEGV", "SIGSYS", "SIGBUS",
+                                                 "SIGILL",  "SIGABRT", "SIGFPE"};
 static constexpr size_t kHandledSignalCount = sizeof(kHandledSignals) / sizeof(kHandledSignals[0]);
+
+// FreeBSD 9 amd64 structures delivered by the PS4 kernel. OpenOrbis'
+// <ucontext.h> describes a Linux ucontext_t (gregs[23]), so the handler reads
+// the kernel's structures through these local definitions instead.
+struct FreeBsdStack {
+  void *ss_sp;
+  size_t ss_size;
+  int32_t ss_flags;
+};
+
+struct FreeBsdSigSet {
+  uint32_t __bits[4];
+};
+
+struct FreeBsdSigInfo {
+  int32_t si_signo;
+  int32_t si_errno;
+  int32_t si_code;
+  int32_t si_pid;
+  uint32_t si_uid;
+  int32_t si_status;
+  void *si_addr;
+};
+
+struct FreeBsdSigAction {
+  union {
+    void (*handler)(int);
+    void (*sigaction_fn)(int, void *, void *);
+  } un;
+  int32_t sa_flags;
+  FreeBsdSigSet sa_mask;
+};
+
+struct FreeBsdMContext {
+  uint64_t mc_onstack;
+  uint64_t mc_rdi;
+  uint64_t mc_rsi;
+  uint64_t mc_rdx;
+  uint64_t mc_rcx;
+  uint64_t mc_r8;
+  uint64_t mc_r9;
+  uint64_t mc_rax;
+  uint64_t mc_rbx;
+  uint64_t mc_rbp;
+  uint64_t mc_r10;
+  uint64_t mc_r11;
+  uint64_t mc_r12;
+  uint64_t mc_r13;
+  uint64_t mc_r14;
+  uint64_t mc_r15;
+  uint32_t mc_trapno;
+  uint16_t mc_fs;
+  uint16_t mc_gs;
+  uint64_t mc_addr;
+  uint32_t mc_flags;
+  uint16_t mc_es;
+  uint16_t mc_ds;
+  uint64_t mc_err;
+  uint64_t mc_rip;
+  uint64_t mc_cs;
+  uint64_t mc_rflags;
+  uint64_t mc_rsp;
+  uint64_t mc_ss;
+};
+
+struct FreeBsdUContext {
+  FreeBsdSigSet uc_sigmask;
+  FreeBsdMContext uc_mcontext;
+  void *uc_link;
+  FreeBsdStack uc_stack;
+  int32_t uc_flags;
+  int32_t __spare__[4];
+};
+
+static_assert(offsetof(FreeBsdStack, ss_size) == 0x08, "FreeBSD stack_t ss_size layout");
+static_assert(offsetof(FreeBsdStack, ss_flags) == 0x10, "FreeBSD stack_t ss_flags layout");
+static_assert(offsetof(FreeBsdSigInfo, si_code) == 0x08, "FreeBSD siginfo_t si_code layout");
+static_assert(offsetof(FreeBsdSigInfo, si_addr) == 0x18, "FreeBSD siginfo_t si_addr layout");
+static_assert(offsetof(FreeBsdSigAction, sa_flags) == 0x08, "FreeBSD sigaction sa_flags layout");
+static_assert(offsetof(FreeBsdSigAction, sa_mask) == 0x0c, "FreeBSD sigaction sa_mask layout");
+static_assert(sizeof(FreeBsdSigAction) == 0x20, "FreeBSD sigaction size");
+static_assert(offsetof(FreeBsdMContext, mc_rip) == 0xa0, "FreeBSD mcontext_t mc_rip layout");
+static_assert(offsetof(FreeBsdMContext, mc_rsp) == 0xb8, "FreeBSD mcontext_t mc_rsp layout");
+static_assert(offsetof(FreeBsdUContext, uc_mcontext) == 0x10, "FreeBSD ucontext_t uc_mcontext layout");
+static_assert(offsetof(FreeBsdUContext, uc_mcontext) + offsetof(FreeBsdMContext, mc_rip) == 0xb0,
+              "FreeBSD ucontext_t mc_rip layout");
+static_assert(offsetof(FreeBsdUContext, uc_mcontext) + offsetof(FreeBsdMContext, mc_rsp) == 0xc8,
+              "FreeBSD ucontext_t mc_rsp layout");
 
 static bool s_handlersInstalled = false;
 static int32_t s_altStackRc = 0;
@@ -193,6 +298,17 @@ static void sigAppendReg(char **cursor, char *end, const char *name, uint64_t va
   sigAppend(cursor, end, " ");
 }
 
+// Rejects the small integers and non-canonical addresses that arrive when the
+// kernel calls a handler without SA_SIGINFO, before any kernel structure is
+// dereferenced. Alignment is the alignment of the structure about to be read.
+static bool ps4SignalPointerValid(const void *ptr, size_t alignment) {
+  const uintptr_t address = reinterpret_cast<uintptr_t>(ptr);
+  if (address < 0x10000u) return false;
+  if (address >= 0x0000800000000000ull) return false;
+  if ((address & (alignment - 1u)) != 0) return false;
+  return true;
+}
+
 static const char *signalName(int sig) {
   for (size_t i = 0; i < kHandledSignalCount; i++) {
     if (kHandledSignals[i] == sig) return kHandledSignalNames[i];
@@ -232,7 +348,7 @@ static Ps4ExitRequest ps4RequestAppExit() {
 // Signal context: SIGSEGV/SIGBUS/SIGILL/SIGSYS/SIGABRT/SIGFPE. Writes one
 // self-contained block (header, GP registers, last milestone, exit path) and
 // hands the shutdown to the shell. Never returns.
-static void ps4SignalHandler(int sig, siginfo_t *info, void *context) {
+static void ps4SignalHandler(int sig, void *info, void *context) {
   if (__atomic_exchange_n(&s_inSignalHandler, 1, __ATOMIC_ACQ_REL) != 0) {
     // A fault inside the handler: park instead of looping through the same
     // corrupt state forever.
@@ -246,58 +362,101 @@ static void ps4SignalHandler(int sig, siginfo_t *info, void *context) {
   uint32_t active = __atomic_load_n(&s_milestoneActive, __ATOMIC_ACQUIRE);
   const char *milestone = s_milestone[active & 1u];
 
+  const bool infoValid = ps4SignalPointerValid(info, alignof(FreeBsdSigInfo));
+  const bool contextValid = ps4SignalPointerValid(context, alignof(FreeBsdUContext));
+
+  // Emit the header before touching info/context: if the kernel called the
+  // handler old-style or a pointer is bad, the log still shows the SIGNAL.
   sigAppend(&p, end, "[lime-ps4] SIGNAL ");
   sigAppend(&p, end, signalName(sig));
   sigAppend(&p, end, " (");
-  sigAppendU64(&p, end, (uint64_t)sig);
-  sigAppend(&p, end, ")");
+  sigAppendU64(&p, end, (uint64_t)(uint32_t)sig);
+  sigAppend(&p, end, ") info=0x");
+  sigAppendHex(&p, end, (uint64_t)(uintptr_t)info);
+  if (!infoValid) sigAppend(&p, end, " rejected");
+  sigAppend(&p, end, " context=0x");
+  sigAppendHex(&p, end, (uint64_t)(uintptr_t)context);
+  if (!contextValid) sigAppend(&p, end, " rejected");
+  sigAppend(&p, end, "\n");
+  *p = '\0';
+  sceKernelDebugOutText(0, line);
 
-  if (info != nullptr) {
+  if (infoValid) {
+    const FreeBsdSigInfo *si = reinterpret_cast<const FreeBsdSigInfo *>(info);
+    p = line;
+    end = line + sizeof(line) - 1;
+    sigAppend(&p, end, "[lime-ps4] SIGNAL info: signo=");
+    sigAppendU64(&p, end, (uint64_t)(uint32_t)si->si_signo);
     sigAppend(&p, end, " code=");
-    if (info->si_code < 0) {
+    if (si->si_code < 0) {
       sigAppend(&p, end, "-");
-      sigAppendU64(&p, end, (uint64_t)(-(int64_t)info->si_code));
+      sigAppendU64(&p, end, (uint64_t)(-(int64_t)si->si_code));
     } else {
-      sigAppendU64(&p, end, (uint64_t)info->si_code);
+      sigAppendU64(&p, end, (uint64_t)si->si_code);
     }
     sigAppend(&p, end, " addr=0x");
-    sigAppendHex(&p, end, (uint64_t)(uintptr_t)info->si_addr);
+    sigAppendHex(&p, end, (uint64_t)(uintptr_t)si->si_addr);
+    sigAppend(&p, end, " errno=");
+    sigAppendU64(&p, end, (uint64_t)(uint32_t)si->si_errno);
+    sigAppend(&p, end, " pid=");
+    sigAppendU64(&p, end, (uint64_t)(uint32_t)si->si_pid);
+    sigAppend(&p, end, " uid=");
+    sigAppendU64(&p, end, (uint64_t)si->si_uid);
+    sigAppend(&p, end, " status=");
+    sigAppendU64(&p, end, (uint64_t)(uint32_t)si->si_status);
+    sigAppend(&p, end, "\n");
+    *p = '\0';
+    sceKernelDebugOutText(0, line);
+  } else {
+    sceKernelDebugOutText(0, "[lime-ps4] SIGNAL info: pointer rejected, not read\n");
   }
 
   uint64_t r8 = 0, r9 = 0, r10 = 0, r11 = 0, r12 = 0, r13 = 0, r14 = 0, r15 = 0;
   uint64_t rdi = 0, rsi = 0, rbp = 0, rbx = 0, rdx = 0, rax = 0, rcx = 0, rsp = 0;
-  uint64_t rip = 0, eflags = 0, err = 0, trapno = 0, cr2 = 0;
+  uint64_t rip = 0, eflags = 0, err = 0, trapno = 0, faultAddr = 0;
 
-  if (context != nullptr) {
-    ucontext_t *uc = (ucontext_t *)context;
-    const greg_t *g = uc->uc_mcontext.gregs;
-    r8 = (uint64_t)g[REG_R8];
-    r9 = (uint64_t)g[REG_R9];
-    r10 = (uint64_t)g[REG_R10];
-    r11 = (uint64_t)g[REG_R11];
-    r12 = (uint64_t)g[REG_R12];
-    r13 = (uint64_t)g[REG_R13];
-    r14 = (uint64_t)g[REG_R14];
-    r15 = (uint64_t)g[REG_R15];
-    rdi = (uint64_t)g[REG_RDI];
-    rsi = (uint64_t)g[REG_RSI];
-    rbp = (uint64_t)g[REG_RBP];
-    rbx = (uint64_t)g[REG_RBX];
-    rdx = (uint64_t)g[REG_RDX];
-    rax = (uint64_t)g[REG_RAX];
-    rcx = (uint64_t)g[REG_RCX];
-    rsp = (uint64_t)g[REG_RSP];
-    rip = (uint64_t)g[REG_RIP];
-    eflags = (uint64_t)g[REG_EFL];
-    err = (uint64_t)g[REG_ERR];
-    trapno = (uint64_t)g[REG_TRAPNO];
-    cr2 = (uint64_t)g[REG_CR2];
+  if (contextValid) {
+    const FreeBsdUContext *uc = reinterpret_cast<const FreeBsdUContext *>(context);
+    const FreeBsdMContext *mc = &uc->uc_mcontext;
+    r8 = mc->mc_r8;
+    r9 = mc->mc_r9;
+    r10 = mc->mc_r10;
+    r11 = mc->mc_r11;
+    r12 = mc->mc_r12;
+    r13 = mc->mc_r13;
+    r14 = mc->mc_r14;
+    r15 = mc->mc_r15;
+    rdi = mc->mc_rdi;
+    rsi = mc->mc_rsi;
+    rbp = mc->mc_rbp;
+    rbx = mc->mc_rbx;
+    rdx = mc->mc_rdx;
+    rax = mc->mc_rax;
+    rcx = mc->mc_rcx;
+    rsp = mc->mc_rsp;
+    rip = mc->mc_rip;
+    eflags = mc->mc_rflags;
+    err = mc->mc_err;
+    trapno = (uint64_t)mc->mc_trapno;
+    faultAddr = mc->mc_addr;
+  } else {
+    sceKernelDebugOutText(0, "[lime-ps4] SIGNAL regs: context pointer rejected, not read\n");
   }
 
-  sigAppend(&p, end, " rip=0x");
+  p = line;
+  end = line + sizeof(line) - 1;
+  sigAppend(&p, end, "[lime-ps4] SIGNAL regs: rip=0x");
   sigAppendHex(&p, end, rip);
   sigAppend(&p, end, " rsp=0x");
   sigAppendHex(&p, end, rsp);
+  sigAppend(&p, end, " eflags=0x");
+  sigAppendHex(&p, end, eflags);
+  sigAppend(&p, end, " err=0x");
+  sigAppendHex(&p, end, err);
+  sigAppend(&p, end, " trap=0x");
+  sigAppendHex(&p, end, trapno);
+  sigAppend(&p, end, " addr=0x");
+  sigAppendHex(&p, end, faultAddr);
   sigAppend(&p, end, "\n[lime-ps4] SIGNAL regs: ");
   sigAppendReg(&p, end, "rax", rax);
   sigAppendReg(&p, end, "rbx", rbx);
@@ -306,7 +465,6 @@ static void ps4SignalHandler(int sig, siginfo_t *info, void *context) {
   sigAppendReg(&p, end, "rsi", rsi);
   sigAppendReg(&p, end, "rdi", rdi);
   sigAppendReg(&p, end, "rbp", rbp);
-  sigAppendReg(&p, end, "rsp", rsp);
   sigAppend(&p, end, "\n[lime-ps4] SIGNAL regs: ");
   sigAppendReg(&p, end, "r8", r8);
   sigAppendReg(&p, end, "r9", r9);
@@ -316,16 +474,10 @@ static void ps4SignalHandler(int sig, siginfo_t *info, void *context) {
   sigAppendReg(&p, end, "r13", r13);
   sigAppendReg(&p, end, "r14", r14);
   sigAppendReg(&p, end, "r15", r15);
-  sigAppendReg(&p, end, "rip", rip);
-  sigAppendReg(&p, end, "eflags", eflags);
-  sigAppendReg(&p, end, "err", err);
-  sigAppendReg(&p, end, "trap", trapno);
-  sigAppendReg(&p, end, "cr2", cr2);
   sigAppend(&p, end, "\n[lime-ps4] SIGNAL last milestone: ");
   sigAppend(&p, end, milestone);
   sigAppend(&p, end, "\n");
   *p = '\0';
-
   sceKernelDebugOutText(0, line);
 
   // Raw stack scan: the first 24 qwords at rsp, one line each. Values inside
@@ -384,13 +536,11 @@ static void ps4InstallSignalHandlers(bool quiet) {
     // fd 1 and fd 2 have no reader inside the PS4 sandbox. Any write() there
     // raises SIGPIPE, whose default action terminates the process; ignoring
     // it turns those writes into a harmless EPIPE.
-    struct sigaction ignorePipe{};
-    // Public `sa_handler` macro expands to `__sa_handler.sa_handler`, which is
-    // the working spelling for this header (only sa_sigaction is broken).
-    ignorePipe.sa_handler = SIG_IGN;
-    sigemptyset(&ignorePipe.sa_mask);
+    FreeBsdSigAction ignorePipe{};
+    ignorePipe.un.handler = SIG_IGN;
     ignorePipe.sa_flags = 0;
-    s_sigPipeRc = sigaction(SIGPIPE, &ignorePipe, nullptr);
+    s_sigPipeRc = sigaction(kFreeBsdSigPipe,
+                            reinterpret_cast<const struct sigaction *>(&ignorePipe), nullptr);
     if (s_sigPipeRc != 0) s_sigPipeErrno = errno;
 
     // The PS4 kernel is FreeBSD-derived and reads stack_t as
@@ -410,11 +560,7 @@ static void ps4InstallSignalHandlers(bool quiet) {
       s_useAltStack = true;
     } else {
       s_altStackFirstErrno = errno;
-      struct FreeBsdStack {
-        void *ss_sp;
-        size_t ss_size;
-        int ss_flags;
-      } fbStack{};
+      FreeBsdStack fbStack{};
       fbStack.ss_sp = s_altStack;
       fbStack.ss_size = sizeof(s_altStack);
       fbStack.ss_flags = 0;
@@ -429,14 +575,15 @@ static void ps4InstallSignalHandlers(bool quiet) {
       }
     }
 
-    struct sigaction action{};
-    // The toolchain header defines `sa_sigaction` as `__sa_handler.sa_sigaction`
-    // but the union member is `__sa_sigaction`; name the member directly.
-    action.__sa_handler.__sa_sigaction = ps4SignalHandler;
-    sigemptyset(&action.sa_mask);
-    action.sa_flags = SA_SIGINFO | (s_useAltStack ? SA_ONSTACK : 0);
+    // Use the FreeBSD sigaction layout: the toolchain header's struct
+    // sigaction uses musl's 8-byte-aligned sigset_t, which pushes sa_mask
+    // from offset 0x0c to 0x10. FreeBsdSigAction matches the kernel ABI.
+    FreeBsdSigAction action{};
+    action.un.sigaction_fn = ps4SignalHandler;
+    action.sa_flags = kFreeBsdSaSigInfo | (s_useAltStack ? kFreeBsdSaOnStack : 0);
     for (size_t i = 0; i < kHandledSignalCount; i++) {
-      if (sigaction(kHandledSignals[i], &action, nullptr) != 0) {
+      if (sigaction(kHandledSignals[i], reinterpret_cast<const struct sigaction *>(&action),
+                    nullptr) != 0) {
         s_sigActionFailedMask |= (1u << i);
         s_sigActionErrno[i] = errno;
       }
