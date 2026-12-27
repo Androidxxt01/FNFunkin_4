@@ -49,12 +49,13 @@ class CrashHandler
   {
     try
     {
-      errorSignal.dispatch(generateErrorMessage(error));
+      final message:String = generateErrorMessage(error);
+      errorSignal.dispatch(message);
 
       try
       {
         #if sys
-        logError(error);
+        logErrorMessage(message);
         #end
       }
       catch (e:Dynamic)
@@ -62,7 +63,7 @@ class CrashHandler
         trace('Error while logging error: ' + e);
       }
 
-      displayError(error);
+      displayErrorMessage(message);
     }
     catch (e:Dynamic)
     {
