@@ -33,7 +33,8 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld curl git tar xz-utils g++ unzip jq
+          sudo apt-get install -y clang lld curl git tar xz-utils g++ unzip jq \
+            libgl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libasound2-dev libpulse-dev
 
       - name: Install legacy libssl1.1 for PkgTool.Core
         run: |
@@ -143,16 +144,19 @@ jobs:
 
           echo "PS4_LIME_PROJECT=$RUNNER_TEMP/lime" >> "$GITHUB_ENV"
 
-      - name: Fetch prebuilt Lime host runtime
+      - name: Restore Lime host ndll cache
+        id: cache-lime-ndll
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/lime/ndll/Linux64
+          key: ps4-lime-host-ndll-${{ hashFiles('hmm.json', 'ps4/lime/**', '.github/workflows/ps4-game.yml') }}
+
+      - name: Build Lime host runtime
+        if: steps.cache-lime-ndll.outputs.cache-hit != 'true'
         run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/lime-$LIME_NDLL_VERSION.zip" \
-            "https://lib.haxe.org/p/lime/$LIME_NDLL_VERSION/download/"
-          mkdir -p "$RUNNER_TEMP/lime-release"
-          unzip -q "$RUNNER_TEMP/lime-$LIME_NDLL_VERSION.zip" -d "$RUNNER_TEMP/lime-release"
-          LIME_NDLL="$(find "$RUNNER_TEMP/lime-release" -path '*/ndll/Linux64/lime.ndll' -print -quit)"
-          test -n "$LIME_NDLL"
-          mkdir -p "$RUNNER_TEMP/lime/ndll/Linux64"
-          cp "$LIME_NDLL" "$RUNNER_TEMP/lime/ndll/Linux64/"
+          # Build lime.ndll from the pinned FunkinCrew/lime checkout so host
+          # primitives like lime_bytes_write_file used by project.hxp exist.
+          haxelib run lime rebuild cpp -64
           ls -la "$RUNNER_TEMP/lime/ndll/Linux64"
 
       - name: Restore hxcpp objects
