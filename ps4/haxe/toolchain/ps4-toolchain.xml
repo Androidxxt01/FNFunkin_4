@@ -42,7 +42,7 @@
 </compiler>
 
 <linker id="exe" exe="ld.lld">
-  <fromfile value="" />
+  <fromfile value="@" />
   <flag value="-m" />
   <flag value="elf_x86_64" />
   <flag value="-pie" />
