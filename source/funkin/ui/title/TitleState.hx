@@ -41,6 +41,7 @@ class TitleState extends MusicBeatState
 
   override public function create():Void
   {
+    trace('[PS4-TRACE] TitleState.create() start, timer=' + openfl.Lib.getTimer() + ', initialized=' + initialized);
     super.create();
     swagShader = new ColorSwap();
 
@@ -51,10 +52,12 @@ class TitleState extends MusicBeatState
 
     if (!initialized) new FlxTimer().start(1, function(tmr:FlxTimer)
     {
+      trace('[PS4-TRACE] TitleState timer fired! timer=' + openfl.Lib.getTimer());
       startIntro();
     });
     else
       startIntro();
+    trace('[PS4-TRACE] TitleState.create() end');
   }
 
   var logoBl:FunkinSprite;
@@ -67,7 +70,9 @@ class TitleState extends MusicBeatState
 
   function startIntro():Void
   {
+    trace('[PS4-TRACE] TitleState.startIntro() start');
     if (!initialized || FlxG.sound.music == null) playMenuMusic();
+    trace('[PS4-TRACE] TitleState.startIntro() after playMenuMusic');
 
     persistentUpdate = true;
 
@@ -81,6 +86,7 @@ class TitleState extends MusicBeatState
     logoBl.animation.play('bump');
     logoBl.shader = swagShader.shader;
     logoBl.updateHitbox();
+    trace('[PS4-TRACE] TitleState.startIntro() after logoBl');
 
     gfDance = new FunkinSprite((FlxG.width * 0.4) + FullScreenScaleMode.gameCutoutSize.x / 2.5, FlxG.height * 0.07);
     gfDance.frames = Paths.getSparrowAtlas('gfDanceTitle');

@@ -493,6 +493,7 @@ class InitState extends FlxState
         FlxG.switchState(() -> new TitleState());
       }
       #else
+      trace('[PS4-TRACE] InitState: switching to TitleState');
       FlxG.switchState(() -> new TitleState());
       #end
     }
