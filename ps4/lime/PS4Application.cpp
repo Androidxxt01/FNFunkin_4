@@ -1288,6 +1288,9 @@ int __wrap_main(int argc, char **argv) {
       }
     }
   }
+  const int chdirRc = chdir("/app0");
+  lime::ps4Log("[lime-ps4] main: chdir(\"/app0\") -> %d (errno %d)\n",
+               chdirRc, chdirRc == 0 ? 0 : errno);
   lime::ps4Milestone("main: crt argc=%d argv[0]=\"%.64s\" -> forced argc=1", argc, firstArg);
   return __real_main(1, s_ps4Argv);
 }

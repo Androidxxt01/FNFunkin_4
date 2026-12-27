@@ -42,11 +42,16 @@ $(PROJDIR)/Main: $(wildcard src/*.hx) $(wildcard native/*) toolchain/ps4-toolcha
 		cp $(PROJDIR)/Main-debug $@; \
 	fi
 
+GAME_ASSETS_DIR ?=
+
 $(CONTENT_ID).pkg: pkg.gp4
 	$(TOOLCHAIN)/bin/linux/PkgTool.Core pkg_build $< .
 
 pkg.gp4: eboot.bin sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png $(SCE_MODULES)
 	$(TOOLCHAIN)/bin/linux/create-gp4 -out $@ --content-id=$(CONTENT_ID) --files "$^"
+	@if [ -n "$(GAME_ASSETS_DIR)" ]; then \
+		python3 add_gp4_assets.py $@ "$(GAME_ASSETS_DIR)"; \
+	fi
 
 eboot.bin: $(PROJDIR)/Main
 	$(TOOLCHAIN)/bin/linux/create-fself -in=$(PROJDIR)/Main -out=$(PROJDIR)/Main.oelf --eboot "eboot.bin" --paid $(PAID) --authinfo $(AUTHINFO)

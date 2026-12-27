@@ -292,7 +292,9 @@ jobs:
       - name: Package FNF PS4
         working-directory: ps4/haxe
         run: |
-          make -j"$(nproc)" all LIME_ELF="$GITHUB_WORKSPACE/export/debug/ps4/obj/ApplicationMain-debug"
+          make -j"$(nproc)" all \
+            LIME_ELF="$GITHUB_WORKSPACE/export/debug/ps4/obj/ApplicationMain-debug" \
+            GAME_ASSETS_DIR="$GITHUB_WORKSPACE/export/debug/ps4/bin"
           readelf -S out/Main | grep -q '\.debug_info'
 
       - name: Upload PKG artifact
