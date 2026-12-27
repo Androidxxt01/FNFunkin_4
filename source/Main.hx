@@ -28,6 +28,25 @@ using funkin.util.AnsiUtil;
 /**
  * The main class which initializes HaxeFlixel and starts the game in its initial state.
  */
+#if ps4
+@:buildXml("
+<import name='${PS4_LIME_PROJECT}/project/Build.xml' />
+<target id='default'>
+	<target id='haxe' />
+</target>
+<target id='haxe'>
+	<files id='lime' />
+	<files id='native-toolkit-cairo' if='LIME_CAIRO' />
+	<files id='native-toolkit-pixman' if='LIME_PIXMAN' />
+	<files id='native-toolkit-freetype' if='LIME_FREETYPE' />
+	<files id='native-toolkit-zlib' if='LIME_ZLIB' />
+	<files id='native-toolkit-lzma' if='LIME_LZMA' />
+</target>
+<files id='lime'>
+	<compilerflag value='-DSTATIC_LINK' />
+</files>
+")
+#end
 class Main extends Sprite
 {
   var gameWidth:Int = 1280; // Width of the game in pixels (might be less / more in actual pixels depending on your zoom).
