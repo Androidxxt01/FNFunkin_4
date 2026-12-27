@@ -262,7 +262,14 @@ class FunkinMemory
     var sprite = new flixel.FlxSprite();
     sprite.loadGraphic(graphic);
     sprite.draw(); // Draw sprite and load it into game's memory.
-    graphic.bitmap?.getTexture(FlxG.stage.context3D); // Just in case that didn't work...
+    if (FlxG.stage != null)
+    {
+      var context3D = FlxG.stage.context3D;
+      if (context3D != null)
+      {
+        graphic.bitmap?.getTexture(context3D); // Just in case that didn't work...
+      }
+    }
     sprite.destroy();
   }
 
