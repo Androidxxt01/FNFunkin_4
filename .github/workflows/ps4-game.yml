@@ -35,6 +35,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld curl git tar xz-utils g++ unzip jq pkg-config \
             libgl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
+            libxss-dev libxtst-dev libxrender-dev libxfixes-dev \
             libasound2-dev libpulse-dev libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev libdbus-1-dev libudev-dev
 
       - name: Install legacy libssl1.1 for PkgTool.Core
@@ -154,10 +155,36 @@ jobs:
 
       - name: Build Lime host runtime
         if: steps.cache-lime-ndll.outputs.cache-hit != 'true'
+        timeout-minutes: 15
         run: |
           # Build lime.ndll from the pinned FunkinCrew/lime checkout so host
           # primitives like lime_bytes_write_file used by project.hxp exist.
-          haxelib run lime rebuild cpp -64
+          build_log="$RUNNER_TEMP/lime-host-build.log"
+          error_flag="$RUNNER_TEMP/lime-host-error"
+          : > "$build_log"
+          rm -f "$error_flag"
+          setsid haxelib run lime rebuild cpp -64 > "$build_log" 2>&1 &
+          build_pid=$!
+          tail -n +1 -F "$build_log" &
+          tail_pid=$!
+          (
+            while kill -0 "$build_pid" 2>/dev/null; do
+              if grep -qE '(: |^)(fatal )?error:' "$build_log"; then
+                : > "$error_flag"
+                kill -KILL -- "-$build_pid" 2>/dev/null || true
+                exit 0
+              fi
+              sleep 1
+            done
+          ) &
+          watch_pid=$!
+          status=0
+          wait "$build_pid" || status=$?
+          sleep 1
+          kill "$tail_pid" "$watch_pid" 2>/dev/null || true
+          wait "$tail_pid" "$watch_pid" 2>/dev/null || true
+          if [ -f "$error_flag" ]; then status=1; fi
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
           ls -la "$RUNNER_TEMP/lime/ndll/Linux64"
 
       - name: Restore hxcpp objects
