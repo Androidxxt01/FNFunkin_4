@@ -6,7 +6,7 @@ import haxe.macro.Context;
 import haxe.macro.Expr;
 #end
 
-#if (linux && !macro)
+#if (linux && !macro && !ps4)
 @:image('art/icons/iconOG.png')
 class ApplicationIcon extends lime.graphics.Image {}
 #end
@@ -46,7 +46,7 @@ class ApplicationMain
 
   public static function create(config):Void
   {
-    #if (linux && cpp)
+    #if (linux && cpp && !ps4)
     hxgamemode.GamemodeClient.request_start();
     #end
 
@@ -65,7 +65,7 @@ class ApplicationMain
 
     var app = new openfl.display.Application(appMeta);
 
-    #if linux
+    #if (linux && !ps4)
     app.onCreateWindow.add(function(window:lime.ui.Window):Void
     {
       window.setIcon(new ApplicationIcon());
@@ -164,7 +164,7 @@ class ApplicationMain
     lime.system.System.exit(result);
     #end
 
-    #if (linux && cpp)
+    #if (linux && cpp && !ps4)
     hxgamemode.GamemodeClient.request_end();
     #end
   }

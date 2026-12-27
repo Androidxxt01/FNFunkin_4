@@ -106,6 +106,7 @@ class Main extends Sprite
     }, 99);
     #end
 
+    #if !ps4
     // Manually crash the game when using a software renderer in order to give a nicer error message.
     var context = stage.window.context.type;
     if (context != WEBGL && context != OPENGL && context != OPENGLES)
@@ -124,6 +125,7 @@ class Main extends Sprite
       WindowUtil.showError('Failed to initialize $tech', desc);
       System.exit(1);
     }
+    #end
 
     setupGame();
   }
