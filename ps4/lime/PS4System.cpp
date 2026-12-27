@@ -40,7 +40,7 @@ char *System::GetDirectory(SystemDirectory t,const char*,const char*){return str
 int System::GetNumDisplays(){return 1;}
 void *System::GetDisplay(int id){if(id>0)return alloc_null();value d=alloc_empty_object();alloc_field(d,val_id("name"),alloc_string("PS4"));alloc_field(d,val_id("bounds"),Rectangle(0,0,1920,1080).Value());alloc_field(d,val_id("safeArea"),Rectangle(0,0,1920,1080).Value());alloc_field(d,val_id("dpi"),alloc_float(96));alloc_field(d,val_id("orientation"),alloc_int(0));DisplayMode m(1920,1080,RGBA32,60);alloc_field(d,val_id("currentMode"),(value)m.Value());value modes=alloc_array(1);val_array_set_i(modes,0,(value)m.Value());alloc_field(d,val_id("supportedModes"),modes);return d;}
 int System::GetFirstGyroscopeSensorId(){return -1;} int System::GetFirstAccelerometerSensorId(){return -1;}
-double System::GetTimer(){return (double)sceKernelGetProcessTime()*1000.0;}
+double System::GetTimer(){return (double)sceKernelGetProcessTime()/1000.0;}
 SystemTheme System::GetTheme(){return UNKNOWN;} void System::OpenFile(const char*){} void System::OpenURL(const char*,const char*){}
 const char *System::GetHint(const char*){return nullptr;} void System::SetHint(const char*,const char*){}
 void System::GCEnterBlocking(){gc_enter_blocking();} void System::GCExitBlocking(){gc_exit_blocking();} void System::GCTryEnterBlocking(){gc_try_blocking();} void System::GCTryExitBlocking(){gc_try_unblocking();}

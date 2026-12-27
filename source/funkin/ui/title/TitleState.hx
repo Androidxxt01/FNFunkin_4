@@ -197,7 +197,7 @@ class TitleState extends MusicBeatState
    */
   function moveToAttract():Void
   {
-    FlxG.sound.music.fadeOut(2.0, 0);
+    if (FlxG.sound.music != null) FlxG.sound.music.fadeOut(2.0, 0);
     FlxG.camera.fade(FlxColor.BLACK, 2.0, false, function()
     {
       FlxG.switchState(() -> new AttractState());
@@ -216,7 +216,7 @@ class TitleState extends MusicBeatState
       persist: true
     });
     // Fade from 0.0 to 1 over 4 seconds
-    if (shouldFadeIn) FlxG.sound.music.fadeIn(4.0, 0.0, 1.0);
+    if (shouldFadeIn && FlxG.sound.music != null) FlxG.sound.music.fadeIn(4.0, 0.0, 1.0);
   }
 
   function getIntroTextShit():Array<Array<String>>
