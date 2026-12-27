@@ -75,6 +75,7 @@ jobs:
           ln -sf "$NEKO_DIR/libneko.so.2.4.1" "$NEKO_DIR/libneko.so"
 
           echo "HAXE_DIR=$HAXE_DIR" >> "$GITHUB_ENV"
+          echo "HAXE_STD_PATH=$HAXE_DIR/std" >> "$GITHUB_ENV"
           echo "NEKO_DIR=$NEKO_DIR" >> "$GITHUB_ENV"
           echo "$HAXE_DIR" >> "$GITHUB_PATH"
           echo "$NEKO_DIR" >> "$GITHUB_PATH"
