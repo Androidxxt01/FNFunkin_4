@@ -11,7 +11,7 @@ import flixel.FlxG.FlxRenderMethod;
 @:nullSafety
 class CrashHandler
 {
-  public static final LOG_FOLDER = 'logs';
+  public static final LOG_FOLDER = #if ps4 '/data/funkin/logs' #else 'logs' #end;
 
   /**
    * Called before exiting the game when a standard error occurs, like a thrown exception.
@@ -109,6 +109,7 @@ class CrashHandler
 
   static function displayErrorMessage(message:String):Void
   {
+    trace('FATAL UNCAUGHT ERROR:\n' + message);
     funkin.util.WindowUtil.showError("Fatal Uncaught Exception", message);
   }
 

@@ -56,6 +56,8 @@ class PolymodHandler
     '../../../../../../../example_mods'
     #elseif REDIRECT_ASSETS_FOLDER
     '../../../../example_mods'
+    #elseif ps4
+    '/data/funkin/mods'
     #else
     'mods'
     #end;
@@ -87,7 +89,19 @@ class PolymodHandler
    */
   public static function createModRoot():Void
   {
+    #if ps4
+    try
+    {
+      if (!sys.FileSystem.exists('/data/funkin')) sys.FileSystem.createDirectory('/data/funkin');
+      FileUtil.createDirIfNotExists(MOD_FOLDER);
+    }
+    catch (e:Dynamic)
+    {
+      trace('PolymodHandler: could not create $MOD_FOLDER ($e)');
+    }
+    #else
     FileUtil.createDirIfNotExists(MOD_FOLDER);
+    #end
   }
 
   /**
