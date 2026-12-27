@@ -47,6 +47,9 @@ using funkin.util.AnsiUtil;
 <files id='lime'>
 	<compilerflag value='-DSTATIC_LINK' />
 </files>
+<files id='native-toolkit-harfbuzz'>
+	<compilerflag value='-includestdlib.h' />
+</files>
 ")
 #end
 class Main extends Sprite
