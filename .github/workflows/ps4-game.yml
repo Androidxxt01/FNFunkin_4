@@ -47,19 +47,40 @@ jobs:
           echo "a72aca75f75827ff86efed92541ce53f9cb63a44ff676ff9671c53acff21b9c3  /tmp/libssl1.1.deb" | sha256sum -c -
           sudo dpkg -i /tmp/libssl1.1.deb
 
+      - name: Cache OpenOrbis toolchain
+        id: cache-oo
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ps4-toolchain
+          key: ps4-oo-toolchain-${{ env.OO_TOOLCHAIN_VERSION }}-${{ env.OO_TOOLCHAIN_ASSET }}
+
       - name: Download and extract OpenOrbis toolchain
+        if: steps.cache-oo.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/ps4-toolchain"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/$OO_TOOLCHAIN_ASSET" \
             "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/${OO_TOOLCHAIN_VERSION}/${OO_TOOLCHAIN_ASSET}"
           tar -xzf "$RUNNER_TEMP/$OO_TOOLCHAIN_ASSET" -C "$RUNNER_TEMP/ps4-toolchain"
+
+      - name: Configure OpenOrbis toolchain env
+        run: |
           TOOLCHAIN="$RUNNER_TEMP/ps4-toolchain/OpenOrbis/PS4Toolchain"
           test -x "$TOOLCHAIN/bin/linux/PkgTool.Core"
           test -f "$TOOLCHAIN/link.x"
           test -f "$TOOLCHAIN/lib/crt1.o"
           echo "OO_PS4_TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
 
+      - name: Cache Haxe and Neko
+        id: cache-haxe
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/haxe
+            ${{ runner.temp }}/neko
+          key: ps4-haxe-${{ env.HAXE_VERSION }}-neko-${{ env.NEKO_VERSION }}
+
       - name: Install Haxe and Neko
+        if: steps.cache-haxe.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/haxe" "$RUNNER_TEMP/neko"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/haxe.tar.gz" \
@@ -69,11 +90,14 @@ jobs:
           tar -xzf "$RUNNER_TEMP/haxe.tar.gz" -C "$RUNNER_TEMP/haxe"
           tar -xzf "$RUNNER_TEMP/neko.tar.gz" -C "$RUNNER_TEMP/neko"
 
-          HAXE_DIR="$(find "$RUNNER_TEMP/haxe" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
           NEKO_DIR="$(find "$RUNNER_TEMP/neko" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
           ln -sf "$NEKO_DIR/libneko.so.2.4.1" "$NEKO_DIR/libneko.so.2"
           ln -sf "$NEKO_DIR/libneko.so.2.4.1" "$NEKO_DIR/libneko.so"
 
+      - name: Configure Haxe and Neko env
+        run: |
+          HAXE_DIR="$(find "$RUNNER_TEMP/haxe" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+          NEKO_DIR="$(find "$RUNNER_TEMP/neko" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
           echo "HAXE_DIR=$HAXE_DIR" >> "$GITHUB_ENV"
           echo "HAXE_STD_PATH=$HAXE_DIR/std" >> "$GITHUB_ENV"
           echo "NEKO_DIR=$NEKO_DIR" >> "$GITHUB_ENV"
@@ -81,7 +105,18 @@ jobs:
           echo "$NEKO_DIR" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$NEKO_DIR:$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
 
+      - name: Cache haxelib, hxcpp, and hmm dependencies
+        id: cache-ps4-deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/haxelib
+            ${{ runner.temp }}/hxcpp
+            ${{ runner.temp }}/ps4-deps
+          key: ps4-deps-${{ env.HXCPP_COMMIT }}-${{ hashFiles('hmm.json', 'ps4/haxe/toolchain/ps4-toolchain.xml', 'ps4/openfl/**') }}
+
       - name: Configure haxelib and fetch pinned hxcpp
+        if: steps.cache-ps4-deps.outputs.cache-hit != 'true'
         run: |
           haxelib setup "$RUNNER_TEMP/haxelib"
 
@@ -102,6 +137,7 @@ jobs:
           haxelib list
 
       - name: Install hmm dependencies from hmm.json
+        if: steps.cache-ps4-deps.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/ps4-deps"
           jq 'del(.dependencies[] | select(.name == "hxcpp"))' \
@@ -111,6 +147,7 @@ jobs:
           haxelib run hmm install -q
 
       - name: Patch OpenFL for PS4
+        if: steps.cache-ps4-deps.outputs.cache-hit != 'true'
         run: |
           python3 "$GITHUB_WORKSPACE/ps4/openfl/patch_textengine.py" \
             "$RUNNER_TEMP/ps4-deps/.haxelib"
