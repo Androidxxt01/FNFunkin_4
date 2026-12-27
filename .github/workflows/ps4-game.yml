@@ -294,7 +294,7 @@ jobs:
         run: |
           make -j"$(nproc)" all \
             LIME_ELF="$GITHUB_WORKSPACE/export/debug/ps4/obj/ApplicationMain-debug" \
-            GAME_ASSETS_DIR="$GITHUB_WORKSPACE/export/debug/ps4/bin"
+            GAME_ASSETS_DIR="$GITHUB_WORKSPACE/export/debug/linux/bin"
           readelf -S out/Main | grep -q '\.debug_info'
 
       - name: Upload PKG artifact
