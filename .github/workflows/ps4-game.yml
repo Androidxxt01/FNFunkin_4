@@ -36,7 +36,8 @@ jobs:
           sudo apt-get install -y clang lld curl git tar xz-utils g++ unzip jq pkg-config \
             libgl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
             libxss-dev libxtst-dev libxrender-dev libxfixes-dev \
-            libasound2-dev libpulse-dev libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev libdbus-1-dev libudev-dev
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libdrm-dev libgbm-dev libdecor-0-dev \
+            libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev libdbus-1-dev libudev-dev
 
       - name: Install legacy libssl1.1 for PkgTool.Core
         run: |
