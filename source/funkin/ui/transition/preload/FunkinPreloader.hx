@@ -951,7 +951,7 @@ class FunkinPreloader extends FlxBasePreloader
    */
   function isLandscapeFlipped():Bool
   {
-    return lime.app.Application.current.window.display.orientation == LANDSCAPE_FLIPPED;
+    return lime.app.Application.current?.window?.display?.orientation == LANDSCAPE_FLIPPED;
   }
 
   function immediatelyStartGame():Void
