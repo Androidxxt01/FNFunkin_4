@@ -1289,3 +1289,26 @@ Command not found : f
     `readelf -S`, mantendo o ELF com símbolos no artifact `ps4-haxe`.
 - Renderizador Cairo inalterado; aguardando o `klog` do run `51962115251`
   (`a7a6e537f`) ou deste build `-debug`.
+
+## `Null Object Reference` em `Assets.getBitmapData()` sob Cairo (2026-12-26)
+
+- O `klog` do console mostrou todo o boot funcionando até o `GameState`:
+  - `SceVideoOut` abriu em `1920x1080` com superfície Cairo `1280x720`;
+  - `__wrap_main`, `altstack` (layout FreeBSD), `SA_ONSTACK`, decodificação de
+    PNG em memória (`PS4ImageFormats`), `Preloader` e `Main::new` rodaram sem
+    crash;
+  - `haxe: preStateCreate GameState` foi registrado e `GameState::create`
+    (`ps4/flixel/src/Main.hx:94`) chamou
+    `FlxG.assets.getBitmapData("assets/bfIcon.png")`;
+  - em `openfl/utils/Assets.hx:143` (fork `FunkinCrew/openfl`), a checagem de
+    textura ASTC fazia `openfl.Lib.current.stage.context3D.isASTCSupported()`
+    sem verificar se `stage.context3D` é nulo. Sob renderização por software
+    (Cairo), `context3D` é `null`, lançando `Error : Null Object Reference`;
+  - na saída, `KillApp` encerrou o processo sem `CE-34878-0`.
+- Correção:
+  - criado `ps4/openfl/patch_assets.py`, que adiciona guarda de nulidade em
+    `openfl.Lib.current`, `.stage` e `.stage.context3D` antes de chamar
+    `isASTCSupported()`, permitindo cair no caminho `LimeAssets.getImage()`;
+  - integrado ao step **Patch OpenFL for PS4** em
+    `.github/workflows/ps4-haxe.yml` e validado localmente contra o
+    `Assets.hx` do commit fixado (`74a51908`).
