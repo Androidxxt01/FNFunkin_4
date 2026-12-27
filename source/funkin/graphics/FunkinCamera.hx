@@ -116,13 +116,16 @@ class FunkinCamera extends FlxCamera
     _backgroundFrame = new FlxFrame(new FlxGraphic('', null));
     _backgroundFrame.frame = new FlxRect();
 
-    _blendShader = new RuntimeCustomBlendShader();
+    if (Lib.current != null && Lib.current.stage != null && Lib.current.stage.context3D != null)
+    {
+      _blendShader = new RuntimeCustomBlendShader();
 
-    _backgroundRenderTexture = new RenderTexture(this.width, this.height);
-    _blendRenderTexture = new RenderTexture(this.width, this.height);
+      _backgroundRenderTexture = new RenderTexture(this.width, this.height);
+      _blendRenderTexture = new RenderTexture(this.width, this.height);
 
-    _cameraMatrix = new FlxMatrix();
-    _cameraTexture = FixedBitmapData.create(this.width, this.height);
+      _cameraMatrix = new FlxMatrix();
+      _cameraTexture = FixedBitmapData.create(this.width, this.height);
+    }
 
     crossCameraBlending = false;
   }
@@ -130,7 +133,10 @@ class FunkinCamera extends FlxCamera
   override function drawPixels(?frame:FlxFrame, ?pixels:BitmapData, matrix:FlxMatrix, ?transform:ColorTransform, ?blend:BlendMode, ?smoothing:Bool = false,
       ?shader:FlxShader):Void
   {
-    var shouldUseShader:Bool = (!hasKhronosExtension && KHR_BLEND_MODES.contains(blend)) || SHADER_REQUIRED_BLEND_MODES.contains(blend);
+    var hasContext3D:Bool = _blendRenderTexture != null && _backgroundRenderTexture != null && Lib.current != null
+      && Lib.current.stage != null && Lib.current.stage.context3D != null;
+    var shouldUseShader:Bool = hasContext3D
+      && ((!hasKhronosExtension && KHR_BLEND_MODES.contains(blend)) || SHADER_REQUIRED_BLEND_MODES.contains(blend));
 
     // Fallback to the shader implementation if the device doesn't support `KHR_blend_equation_advanced`, or if
     // the specified blend mode requires the shader.
@@ -284,9 +290,8 @@ class FunkinCamera extends FlxCamera
   {
     super.destroy();
 
-    _blendRenderTexture.destroy();
-    _backgroundRenderTexture.destroy();
-
-    _cameraTexture.dispose();
+    if (_blendRenderTexture != null) _blendRenderTexture.destroy();
+    if (_backgroundRenderTexture != null) _backgroundRenderTexture.destroy();
+    if (_cameraTexture != null) _cameraTexture.dispose();
   }
 }
