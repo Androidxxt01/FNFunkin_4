@@ -99,12 +99,12 @@ class FunkinCamera extends FlxCamera
    */
   public var crossCameraBlending:Bool;
 
-  var _blendShader:RuntimeCustomBlendShader;
+  var _blendShader:Null<RuntimeCustomBlendShader> = null;
   var _backgroundFrame:FlxFrame;
-  var _blendRenderTexture:RenderTexture;
-  var _backgroundRenderTexture:RenderTexture;
-  var _cameraTexture:FixedBitmapData;
-  var _cameraMatrix:FlxMatrix;
+  var _blendRenderTexture:Null<RenderTexture> = null;
+  var _backgroundRenderTexture:Null<RenderTexture> = null;
+  var _cameraTexture:Null<FixedBitmapData> = null;
+  var _cameraMatrix:Null<FlxMatrix> = null;
 
   @:nullSafety(Off)
   public function new(id:String = 'unknown', x:Int = 0, y:Int = 0, width:Int = 0, height:Int = 0, zoom:Float = 0)
@@ -133,14 +133,22 @@ class FunkinCamera extends FlxCamera
   override function drawPixels(?frame:FlxFrame, ?pixels:BitmapData, matrix:FlxMatrix, ?transform:ColorTransform, ?blend:BlendMode, ?smoothing:Bool = false,
       ?shader:FlxShader):Void
   {
-    var hasContext3D:Bool = _blendRenderTexture != null && _backgroundRenderTexture != null && Lib.current != null
-      && Lib.current.stage != null && Lib.current.stage.context3D != null;
+    var blendShader = _blendShader;
+    var blendRenderTexture = _blendRenderTexture;
+    var backgroundRenderTexture = _backgroundRenderTexture;
+    var cameraTexture = _cameraTexture;
+    var cameraMatrix = _cameraMatrix;
+
+    var hasContext3D:Bool = blendShader != null && blendRenderTexture != null && backgroundRenderTexture != null
+      && cameraTexture != null && cameraMatrix != null && Lib.current != null && Lib.current.stage != null
+      && Lib.current.stage.context3D != null;
     var shouldUseShader:Bool = hasContext3D
       && ((!hasKhronosExtension && KHR_BLEND_MODES.contains(blend)) || SHADER_REQUIRED_BLEND_MODES.contains(blend));
 
     // Fallback to the shader implementation if the device doesn't support `KHR_blend_equation_advanced`, or if
     // the specified blend mode requires the shader.
-    if (shouldUseShader)
+    if (shouldUseShader && blendShader != null && blendRenderTexture != null && backgroundRenderTexture != null
+      && cameraTexture != null && cameraMatrix != null)
     {
       if (crossCameraBlending)
       {
@@ -154,7 +162,7 @@ class FunkinCamera extends FlxCamera
           }
         }
 
-        _cameraTexture.drawCameraScreens(camerasUnderneath);
+        cameraTexture.drawCameraScreens(camerasUnderneath);
 
         for (camera in camerasUnderneath)
         {
@@ -164,7 +172,7 @@ class FunkinCamera extends FlxCamera
       }
       else
       {
-        _cameraTexture.drawCameraScreen(this);
+        cameraTexture.drawCameraScreen(this);
       }
 
       _backgroundFrame.frame.set(0, 0, this.width, this.height);
@@ -174,8 +182,8 @@ class FunkinCamera extends FlxCamera
       this.clearDrawStack();
       this.canvas.graphics.clear();
 
-      _blendRenderTexture.init(this.width, this.height);
-      _blendRenderTexture.drawToCamera((camera, frameMatrix) ->
+      blendRenderTexture.init(this.width, this.height);
+      blendRenderTexture.drawToCamera((camera, frameMatrix) ->
       {
         var pivotX:Float = width / 2;
         var pivotY:Float = height / 2;
@@ -186,36 +194,36 @@ class FunkinCamera extends FlxCamera
         frameMatrix.translate(pivotX, pivotY);
         camera.drawPixels(frame, pixels, frameMatrix, transform, null, smoothing, shader);
       });
-      _blendRenderTexture.render();
+      blendRenderTexture.render();
 
-      _blendShader.sourceSwag = _blendRenderTexture.graphic.bitmap;
-      _blendShader.backgroundSwag = _cameraTexture;
+      blendShader.sourceSwag = blendRenderTexture.graphic.bitmap;
+      blendShader.backgroundSwag = cameraTexture;
 
-      _blendShader.blendSwag = blend;
-      _blendShader.updateViewInfo(width, height, this);
+      blendShader.blendSwag = blend;
+      blendShader.updateViewInfo(width, height, this);
 
-      _backgroundFrame.parent.bitmap = _blendRenderTexture.graphic.bitmap;
+      _backgroundFrame.parent.bitmap = blendRenderTexture.graphic.bitmap;
 
       // On some displays, the DPI can be less than 1, which causes the blend shader to look bad
       // We just clamp the scale to 1 to avoid this!
       var clampedScale:Float = Math.max(1, Lib.current.stage.window.scale);
 
-      _backgroundRenderTexture.init(Std.int(this.width * clampedScale), Std.int(this.height * clampedScale));
-      _backgroundRenderTexture.drawToCamera((camera, matrix) ->
+      backgroundRenderTexture.init(Std.int(this.width * clampedScale), Std.int(this.height * clampedScale));
+      backgroundRenderTexture.drawToCamera((camera, matrix) ->
       {
         camera.zoom = this.zoom;
         matrix.scale(clampedScale, clampedScale);
-        camera.drawPixels(_backgroundFrame, null, matrix, canvas.transform.colorTransform, null, false, _blendShader);
+        camera.drawPixels(_backgroundFrame, null, matrix, canvas.transform.colorTransform, null, false, blendShader);
       });
 
-      _backgroundRenderTexture.render();
+      backgroundRenderTexture.render();
 
       // Resize the frame so it always fills the screen
-      _cameraMatrix.identity();
-      _cameraMatrix.scale(1 / (this.scaleX * clampedScale), 1 / (this.scaleY * clampedScale));
-      _cameraMatrix.translate(((width - width / this.scaleX) * 0.5), ((height - height / this.scaleY) * 0.5));
+      cameraMatrix.identity();
+      cameraMatrix.scale(1 / (this.scaleX * clampedScale), 1 / (this.scaleY * clampedScale));
+      cameraMatrix.translate(((width - width / this.scaleX) * 0.5), ((height - height / this.scaleY) * 0.5));
 
-      super.drawPixels(_backgroundRenderTexture.graphic.imageFrame.frame, null, _cameraMatrix, null, null, smoothing, null);
+      super.drawPixels(backgroundRenderTexture.graphic.imageFrame.frame, null, cameraMatrix, null, null, smoothing, null);
     }
     else
     {
