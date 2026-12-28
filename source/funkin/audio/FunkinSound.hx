@@ -17,6 +17,16 @@ import lime.media.AudioSource;
 import openfl.events.Event;
 import openfl.media.SoundChannel;
 import openfl.media.SoundMixer;
+#if ps4
+import haxe.Int64;
+import lime.media.AudioBuffer;
+import lime.media.AudioDecoder;
+import lime.system.ThreadPool;
+import lime.system.WorkOutput;
+import lime.utils.UInt8Array;
+import openfl.media.Sound;
+import openfl.utils.Assets;
+#end
 
 /**
  * A FlxSound which adds additional functionality:
@@ -399,6 +409,9 @@ class FunkinSound extends FlxSound implements ICloneable<FunkinSound>
 
   public static function emptyPartialQueue():Void
   {
+    #if ps4
+    _ps4PartialGen++;
+    #end
     while (partialQueue.length > 0)
     {
       @:nullSafety(Off)
@@ -407,6 +420,213 @@ class FunkinSound extends FlxSound implements ICloneable<FunkinSound>
   }
 
   static var partialQueue:Array<Promise<Null<FunkinSound>>> = [];
+
+  #if ps4
+  static var _ps4PartialPool:Null<ThreadPool> = null;
+  static var _ps4PartialGen:Int = 0;
+  static var _ps4LastPreviewKey:Null<String> = null;
+  static var _ps4LastPreviewSound:Null<Sound> = null;
+
+  @:nullSafety(Off)
+  static function ps4EnsurePartialPool():ThreadPool
+  {
+    if (_ps4PartialPool == null)
+    {
+      _ps4PartialPool = new ThreadPool(0, 1);
+      _ps4PartialPool.onComplete.add(function(data:Dynamic):Void
+      {
+        if (data == null) return;
+        var gen:Int = data.gen;
+        var promise:Promise<Null<FunkinSound>> = data.promise;
+        var audioBuffer:Null<AudioBuffer> = data.audioBuffer;
+        if (gen != _ps4PartialGen || promise == null || promise.isError || promise.isComplete)
+        {
+          if (audioBuffer != null) audioBuffer.dispose();
+          return;
+        }
+        if (audioBuffer == null)
+        {
+          promise.complete(null);
+          return;
+        }
+        var cacheName:String = data.cacheName;
+        if (_ps4LastPreviewSound != null && _ps4LastPreviewKey != cacheName)
+        {
+          var prevSound = _ps4LastPreviewSound;
+          var prevKey = _ps4LastPreviewKey;
+          var stillActive = (FlxG.sound.music != null && FlxG.sound.music.playing && @:privateAccess FlxG.sound.music._sound == prevSound);
+          if (!stillActive && FlxG.sound.list != null && FlxG.sound.list.members != null)
+          {
+            for (s in FlxG.sound.list.members)
+            {
+              if (s != null && s.playing && @:privateAccess s._sound == prevSound)
+              {
+                stillActive = true;
+                break;
+              }
+            }
+          }
+          if (!stillActive)
+          {
+            prevSound.close();
+            if (prevKey != null) Assets.cache.removeSound(prevKey);
+          }
+          _ps4LastPreviewSound = null;
+          _ps4LastPreviewKey = null;
+        }
+        var sound:Sound = Sound.fromAudioBuffer(audioBuffer);
+        Assets.cache.setSound(cacheName, sound);
+        _ps4LastPreviewKey = cacheName;
+        _ps4LastPreviewSound = sound;
+        var snd = FunkinSound.load(sound, data.volume, data.looped, data.autoDestroy, data.autoPlay, false, data.onComplete, data.onLoad);
+        promise.complete(snd);
+      });
+      _ps4PartialPool.onError.add(function(err:Dynamic):Void
+      {
+        if (err != null && err.promise != null)
+        {
+          var promise:Promise<Null<FunkinSound>> = err.promise;
+          if (!promise.isComplete && !promise.isError)
+          {
+            promise.error(err.message);
+          }
+        }
+      });
+    }
+    return _ps4PartialPool;
+  }
+
+  @:nullSafety(Off)
+  static function ps4PartialDoWork(state:Dynamic, output:WorkOutput):Void
+  {
+    var gen:Int = state.gen;
+    if (gen != _ps4PartialGen)
+    {
+      output.sendComplete({gen: gen, promise: state.promise, audioBuffer: null});
+      return;
+    }
+
+    var audioPath:String = state.path;
+    var assetPath:Null<String> = state.assetPath;
+    var decoder:AudioDecoder = null;
+    if (assetPath != null && assetPath != '')
+    {
+      decoder = AudioDecoder.fromFile(assetPath);
+    }
+    if (decoder == null)
+    {
+      var bytes = Assets.getBytes(audioPath);
+      if (bytes != null) decoder = AudioDecoder.fromBytes(bytes);
+    }
+
+    if (gen != _ps4PartialGen)
+    {
+      output.sendComplete({gen: gen, promise: state.promise, audioBuffer: null});
+      return;
+    }
+
+    if (decoder == null)
+    {
+      output.sendError({promise: state.promise, message: 'Unsupported or unreadable audio file: ' + audioPath});
+      return;
+    }
+
+    var totalFrames:Int = Int64.toInt(decoder.total());
+    var rangeStart:Float = state.start;
+    var rangeEnd:Float = state.end;
+    if (Math.isNaN(rangeStart) || rangeStart < 0.0) rangeStart = 0.0;
+    else if (rangeStart > 1.0) rangeStart = 1.0;
+    if (Math.isNaN(rangeEnd) || rangeEnd < rangeStart) rangeEnd = rangeStart;
+    else if (rangeEnd > 1.0) rangeEnd = 1.0;
+
+    var framesStart:Int = Std.int(totalFrames * rangeStart);
+    var framesEnd:Int = Std.int(totalFrames * rangeEnd);
+    var framesToDecode:Int = framesEnd - framesStart;
+    if (totalFrames <= 0 || framesToDecode <= 0)
+    {
+      output.sendError({promise: state.promise, message: 'Invalid partial audio range for: ' + audioPath});
+      return;
+    }
+
+    decoder.seek(framesStart);
+
+    if (gen != _ps4PartialGen)
+    {
+      output.sendComplete({gen: gen, promise: state.promise, audioBuffer: null});
+      return;
+    }
+
+    var audioBuffer:AudioBuffer = new AudioBuffer();
+    audioBuffer.sampleRate = decoder.sampleRate;
+    audioBuffer.channels = decoder.channels;
+    audioBuffer.dataFormat = S16;
+    var pcm = decoder.decode(framesToDecode, audioBuffer.dataFormat);
+    if (pcm == null || gen != _ps4PartialGen)
+    {
+      output.sendComplete({gen: gen, promise: state.promise, audioBuffer: null});
+      return;
+    }
+    audioBuffer.data = UInt8Array.fromBytes(pcm);
+
+    output.sendComplete({
+      gen: gen,
+      promise: state.promise,
+      cacheName: state.cacheName,
+      audioBuffer: audioBuffer,
+      volume: state.volume,
+      looped: state.looped,
+      autoDestroy: state.autoDestroy,
+      autoPlay: state.autoPlay,
+      onComplete: state.onComplete,
+      onLoad: state.onLoad
+    });
+  }
+
+  @:nullSafety(Off)
+  static function ps4LoadPartial(path:String, start:Float, end:Float, volume:Float, looped:Bool, autoDestroy:Bool,
+      autoPlay:Bool, ?onComplete:Void->Void, ?onLoad:Void->Void):Promise<Null<FunkinSound>>
+  {
+    var promise:Promise<Null<FunkinSound>> = new Promise<Null<FunkinSound>>();
+    var cacheName:String = path + '.partial-' + start + '-' + end;
+
+    if (Assets.cache.hasSound(cacheName))
+    {
+      var cachedSound:Null<Sound> = Assets.cache.getSound(cacheName);
+      if (cachedSound != null)
+      {
+        var snd = FunkinSound.load(cachedSound, volume, looped, autoDestroy, autoPlay, false, onComplete, onLoad);
+        promise.complete(snd);
+        return promise;
+      }
+    }
+
+    if (!Assets.exists(path, openfl.utils.AssetType.SOUND) && !Assets.exists(path, openfl.utils.AssetType.MUSIC))
+    {
+      promise.complete(null);
+      return promise;
+    }
+
+    var gen:Int = ++_ps4PartialGen;
+    var pool:ThreadPool = ps4EnsurePartialPool();
+    var assetPath:Null<String> = Assets.getPath(path);
+    pool.run(ps4PartialDoWork, {
+      gen: gen,
+      promise: promise,
+      path: path,
+      assetPath: assetPath,
+      cacheName: cacheName,
+      start: start,
+      end: end,
+      volume: volume,
+      looped: looped,
+      autoDestroy: autoDestroy,
+      autoPlay: autoPlay,
+      onComplete: onComplete,
+      onLoad: onLoad
+    });
+    return promise;
+  }
+  #end
 
   /**
    * Creates a new `FunkinSound` object synchronously.
@@ -483,6 +703,9 @@ class FunkinSound extends FlxSound implements ICloneable<FunkinSound>
   public static function loadPartial(path:String, start:Float = 0, end:Float = 1, volume:Float = 1.0, looped:Bool = false, autoDestroy:Bool = false,
       autoPlay:Bool = true, ?onComplete:Void->Void, ?onLoad:Void->Void):Promise<Null<FunkinSound>>
   {
+    #if ps4
+    return ps4LoadPartial(path, start, end, volume, looped, autoDestroy, autoPlay, onComplete, onLoad);
+    #else
     var promise:lime.app.Promise<Null<FunkinSound>> = new lime.app.Promise<Null<FunkinSound>>();
 
     // split the path and get only after first :
@@ -512,6 +735,7 @@ class FunkinSound extends FlxSound implements ICloneable<FunkinSound>
     }
 
     return promise;
+    #end
   }
 
   @:nullSafety(Off)

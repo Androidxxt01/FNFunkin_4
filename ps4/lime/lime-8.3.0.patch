@@ -400,3 +400,62 @@ index 8d166ba..a7bb99a 100644
  				case HTML5:
  					platform = new HTML5Platform(command, project, targetFlags);
  
+diff --git a/project/src/media/decoders/OggDecoder.cpp b/project/src/media/decoders/OggDecoder.cpp
+index 0000000..0000000 100644
+--- a/project/src/media/decoders/OggDecoder.cpp
++++ b/project/src/media/decoders/OggDecoder.cpp
+@@ -62,9 +62,13 @@ namespace lime
+ 
+ 		if (ov_open_callbacks(file, vorbisFile, NULL, 0, VORBISFILE_CALLBACKS) != 0)
+ 		{
+ 			ov_clear(vorbisFile);
+ 
+ 			delete vorbisFile;
+ 
++			file->Close();
++
++			delete file;
++
+ 			return false;
+ 		}
+diff --git a/src/lime/media/AudioBuffer.hx b/src/lime/media/AudioBuffer.hx
+index 0000000..0000000 100644
+--- a/src/lime/media/AudioBuffer.hx
++++ b/src/lime/media/AudioBuffer.hx
+@@ -89,7 +89,14 @@ class AudioBuffer
+ 	**/
+ 	public function dispose():Void
+ 	{
+ 		#if (js && html5 && lime_howlerjs)
+ 		__srcHowl.unload();
++		#elseif (ps4 && lime_cffi && lime_openal && !macro)
++		if (__srcBuffer != null)
++		{
++			AL.deleteBuffer(__srcBuffer);
++			__srcBuffer = null;
++		}
++		data = null;
+ 		#end
+ 	}
+diff --git a/src/lime/media/AudioManager.hx b/src/lime/media/AudioManager.hx
+index 0000000..0000000 100644
+--- a/src/lime/media/AudioManager.hx
++++ b/src/lime/media/AudioManager.hx
+@@ -54,7 +54,7 @@ class AudioManager
+ 				#if !lime_doc_gen
+ 				if (context.type == OPENAL)
+ 				{
+-					#if (windows || mac || linux || android || ios)
++					#if (!ps4 && (windows || mac || linux || android || ios))
+ 					setupConfig();
+ 					#end
+ 
+@@ -216,7 +216,7 @@ class AudioManager
+ 	@:noCompletion
+ 	private static function setupConfig():Void
+ 	{
+-		#if (lime_openal && (windows || mac || linux || android || ios))
++		#if (!ps4 && lime_openal && (windows || mac || linux || android || ios))
+ 		final alConfig:Array<String> = [];
+ 
+ 		alConfig.push('[general]');

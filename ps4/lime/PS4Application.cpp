@@ -19,6 +19,7 @@
 #include <events/GamepadEvent.h>
 #include <events/KeyEvent.h>
 #include <events/RenderEvent.h>
+#include <events/WindowEvent.h>
 #include <system/DisplayMode.h>
 #include <ui/Window.h>
 
@@ -41,6 +42,8 @@
 #include <cstring>
 
 namespace lime {
+
+bool PS4IsInBackground();
 
 static constexpr int kOutputWidth = 1280;
 static constexpr int kOutputHeight = 720;
@@ -76,6 +79,7 @@ static uint32_t s_previousButtons = 0;
 static bool s_gamepadConnected = false;
 static double s_previousAxes[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 static bool s_running = true;
+static bool s_inBackground = false;
 
 static uint64_t s_statStart = 0;
 static uint64_t s_statFrames = 0;
@@ -697,14 +701,15 @@ static void loadModuleByName(const char *dir, const char *name) {
 // loaded through sceSysmoduleLoadModuleInternal in CreateApplication; the
 // path load here is the fallback when that call fails (DT_NEEDED alone does
 // not load them: the first imported call traps with 0xa0020101).
-static void loadSystemModules(const char *dir, bool fallbackVideoOut, bool fallbackNet) {
+static void loadSystemModules(const char *dir, bool fallbackVideoOut, bool fallbackNet, bool fallbackAudioOut) {
   static const char *const names[] = {
     "libSceSysCore", "libSceMbus", "libSceIpmi", "libSceSystemService",
-    "libSceUserService", "libSceAudioOut", "libScePad",
+    "libSceUserService", "libScePad",
   };
   for (const char *name : names) loadModuleByName(dir, name);
   if (fallbackVideoOut) loadModuleByName(dir, "libSceVideoOut");
   if (fallbackNet) loadModuleByName(dir, "libSceNet");
+  if (fallbackAudioOut) loadModuleByName(dir, "libSceAudioOut");
 }
 
 // Strict "WxH" parser: digits only, no sign, no trailing characters, and the
@@ -1111,6 +1116,26 @@ public:
   void SetFrameRate(double fps) override { frameUsec = fps > 0 ? (uint64_t)(1000000.0 / fps) : 16667; }
 
   bool Update() override {
+    const bool inBackground = PS4IsInBackground();
+    if (inBackground != s_inBackground) {
+      s_inBackground = inBackground;
+      ps4Log("[lime-ps4] system execution state: %s\n",
+             inBackground ? "background (suspend)" : "foreground (resume)");
+      if (WindowEvent::callback != nullptr) {
+        WindowEvent evt{};
+        evt.windowID = 1;
+        evt.type = inBackground ? WINDOW_DEACTIVATE : WINDOW_ACTIVATE;
+        WindowEvent::Dispatch(&evt);
+      }
+      if (!inBackground) {
+        lastUpdateUsec = sceKernelGetProcessTime();
+      }
+    }
+    if (s_inBackground) {
+      sceKernelUsleep(50000);
+      return s_running;
+    }
+
     const uint64_t start = sceKernelGetProcessTime();
     double deltaMs = frameUsec / 1000.0;
     if (lastUpdateUsec != 0 && start > lastUpdateUsec) {
@@ -1271,23 +1296,27 @@ Application *CreateApplication() {
   ps4Milestone("internal video out module: 0x%08x", (uint32_t)videoOutModule);
   const int32_t netModule = loadInternalSysmodule(ORBIS_SYSMODULE_INTERNAL_NET, "NET");
   ps4Milestone("internal net module: 0x%08x", (uint32_t)netModule);
+  const int32_t audioOutModule = loadInternalSysmodule(ORBIS_SYSMODULE_INTERNAL_AUDIOOUT, "AUDIO_OUT");
+  ps4Milestone("internal audio out module: 0x%08x", (uint32_t)audioOutModule);
 
   char dir[256];
   if (moduleDir(dir, sizeof(dir)))
-    loadSystemModules(dir, videoOutModule < 0, netModule < 0);
+    loadSystemModules(dir, videoOutModule < 0, netModule < 0, audioOutModule < 0);
   else
     ps4Log("[lime-ps4] moduleDir failed; skipping system module preload\n");
   ps4Milestone("system modules loaded");
 
   // sceUserServiceInitialize takes an optional priority struct; 700 is the
   // default FIFO priority other PS4 homebrew passes (nullptr is not always
-  // accepted). Failures are logged, not fatal: the app runs without a pad.
+  // accepted). Keep it decoupled from scePadInit() so AudioOut fallback can
+  // still query the initial user even if pad initialization fails.
   struct UserServiceParams { int32_t priority; } userParams{700};
   int32_t padInit = scePadInit();
-  int32_t userInit = padInit == 0 ? sceUserServiceInitialize(&userParams) : -1;
+  int32_t userInit = sceUserServiceInitialize(&userParams);
   int32_t userId = -1;
-  if (userInit == 0 && sceUserServiceGetInitialUser(&userId) < 0) userId = -1;
-  if (userId >= 0) s_pad = scePadOpen(userId, 0, 0, nullptr);
+  const bool userReady = (userInit == 0 || (uint32_t)userInit == 0x80960003u);
+  if (userReady && sceUserServiceGetInitialUser(&userId) < 0) userId = -1;
+  if (padInit == 0 && userId >= 0) s_pad = scePadOpen(userId, 0, 0, nullptr);
   ps4Log("[lime-ps4] pad init: scePadInit 0x%08x, sceUserServiceInitialize 0x%08x, user %d, handle %d\n",
          (uint32_t)padInit, (uint32_t)userInit, userId, s_pad);
   ps4Milestone("pad init: user %d, handle %d", userId, s_pad);

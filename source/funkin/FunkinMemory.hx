@@ -400,6 +400,57 @@ class FunkinMemory
   }
 
   /**
+   * Disposes a cached Sound on PS4 if it is not permanently cached or bound to any active FlxSound.
+   */
+  @:noCompletion
+  public static function ps4DisposeSoundIfUnused(sound:Null<Sound>):Void
+  {
+    #if ps4
+    if (sound == null) return;
+    for (perm in permanentCachedSounds)
+    {
+      if (perm == sound) return;
+    }
+    if (FlxG.sound.music != null)
+    {
+      @:privateAccess
+      if (FlxG.sound.music._sound == sound) return;
+    }
+    if (FlxG.sound.list != null && FlxG.sound.list.members != null)
+    {
+      for (s in FlxG.sound.list.members)
+      {
+        if (s != null)
+        {
+          @:privateAccess
+          if (s._sound == sound) return;
+        }
+      }
+    }
+    sound.close();
+    #end
+  }
+
+  /**
+   * Disposes all unused cached sounds matching the given AssetCache key prefix on PS4.
+   */
+  @:noCompletion
+  public static function ps4DisposeCachedSoundsByPrefix(prefix:String):Void
+  {
+    #if ps4
+    var cache:Null<openfl.utils.AssetCache> = Std.downcast(Assets.cache, openfl.utils.AssetCache);
+    if (cache == null || cache.sound == null) return;
+    for (key in cache.sound.keys())
+    {
+      if (StringTools.startsWith(key, prefix))
+      {
+        ps4DisposeSoundIfUnused(cache.sound.get(key));
+      }
+    }
+    #end
+  }
+
+  /**
    * Purges unused sounds from the cache.
    */
   public static inline function purgeSoundCache():Void
@@ -415,10 +466,17 @@ class FunkinMemory
       var sound:Null<Sound> = previousCachedSounds.get(key);
       if (sound != null)
       {
+        #if ps4
+        ps4DisposeSoundIfUnused(sound);
+        #end
         Assets.cache.removeSound(key);
         previousCachedSounds.remove(key);
       }
     }
+    #if ps4
+    ps4DisposeCachedSoundsByPrefix('songs');
+    ps4DisposeCachedSoundsByPrefix('music');
+    #end
     Assets.cache.clear('songs');
     Assets.cache.clear('music');
     // Felt lazy.

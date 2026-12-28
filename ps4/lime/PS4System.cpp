@@ -12,18 +12,57 @@
 #include <math/Rectangle.h>
 #include <orbis/libkernel.h>
 #include <pthread.h>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
+extern "C" int32_t sceSystemServiceGetStatus(void *status);
+
 namespace lime {
+struct PS4SystemServiceStatus {
+  int32_t eventNum;
+  uint8_t isSystemUiOverlaid;
+  uint8_t isInBackgroundExecution;
+  uint8_t isCpuMode7CpuNormal;
+  uint8_t isGameLiveStreamingOnAir;
+  uint8_t isOutOfVrPlayArea;
+  uint8_t reserved[256];
+};
+
+bool PS4IsInBackground() {
+  PS4SystemServiceStatus st{};
+  const int32_t rc = sceSystemServiceGetStatus(&st);
+  if (rc != 0) {
+    static bool logged = false;
+    if (!logged) {
+      logged = true;
+      char buf[128];
+      int n = snprintf(buf, sizeof(buf), "[lime-ps4] sceSystemServiceGetStatus failed: 0x%08x\n", (uint32_t)rc);
+      if (n > 0) sceKernelDebugOutText(0, buf);
+    }
+    return false;
+  }
+  return st.isInBackgroundExecution != 0;
+}
+
 struct FileState { FILE *file; unsigned char *buf; size_t len; size_t pos; };
 File::File(const char *path,const char *mode) {
   FILE *f = path ? fopen(path,mode) : nullptr;
   if (!f && path && path[0] != '/') {
     char full[1024];
     int n = snprintf(full, sizeof(full), "/app0/%s", path);
-    if (n > 0 && (size_t)n < sizeof(full)) f = fopen(full, mode);
+    if (n > 0 && (size_t)n < sizeof(full)) {
+      f = fopen(full, mode);
+    } else if (n >= (int)sizeof(full)) {
+      char *dyn = (char *)malloc((size_t)n + 1);
+      if (dyn) {
+        if (snprintf(dyn, (size_t)n + 1, "/app0/%s", path) == n) {
+          f = fopen(dyn, mode);
+        }
+        free(dyn);
+      }
+    }
   }
   handle = f ? new FileState{f, nullptr, 0, 0} : nullptr;
 }
