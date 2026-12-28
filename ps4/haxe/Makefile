@@ -25,6 +25,16 @@ HAXE_DEFINES := -D toolchain=ps4 -D HXCPP_X86_64 -D HXCPP_M64 -D linux \
 SAMPLE_DIR  := $(TOOLCHAIN)/samples/hello_world
 SCE_MODULES := sce_module/libc.prx sce_module/libSceFios2.prx
 
+# Optional all-in-one bundling: set PIGLET_MODULES_DIR=/path/to/dir (or drop
+# both .sprx files into ps4/haxe/sce_module/) to embed them inside /app0/sce_module/.
+PIGLET_MODULES_DIR ?=
+PIGLET_SPRX := sce_module/libScePigletv2VSH.sprx sce_module/libSceShaccVSH.sprx
+ifneq ($(strip $(PIGLET_MODULES_DIR)),)
+SCE_MODULES += $(PIGLET_SPRX)
+else ifneq ($(and $(wildcard sce_module/libScePigletv2VSH.sprx),$(wildcard sce_module/libSceShaccVSH.sprx)),)
+SCE_MODULES += $(PIGLET_SPRX)
+endif
+
 # The default target produces the installable PKG. Use `make elf` for a fast
 # ELF-only build (useful when PkgTool.Core cannot run on the host).
 all: $(CONTENT_ID).pkg
@@ -87,6 +97,12 @@ sce_sys/icon0.png: $(SAMPLE_DIR)/sce_sys/icon0.png
 sce_module/%.prx: $(SAMPLE_DIR)/sce_module/%.prx
 	@mkdir -p $(@D)
 	cp $< $@
+
+ifneq ($(strip $(PIGLET_MODULES_DIR)),)
+sce_module/%.sprx: $(PIGLET_MODULES_DIR)/%.sprx
+	@mkdir -p $(@D)
+	cp $< $@
+endif
 
 clean:
 	rm -rf $(PROJDIR) $(CONTENT_ID).pkg pkg.gp4 eboot.bin sce_sys sce_module

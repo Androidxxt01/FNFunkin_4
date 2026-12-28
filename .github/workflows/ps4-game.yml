@@ -330,12 +330,51 @@ jobs:
           path: export/debug/ps4/obj
           key: ps4-game-obj-${{ hashFiles('hmm.json', 'project.hxp', 'ps4/lime/**', 'ps4/haxe/**', 'source/**', 'templates/**', '.github/workflows/ps4-game.yml') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
+      - name: Prepare optional Piglet modules
+        env:
+          PIGLET_MODULES_URL: ${{ secrets.PIGLET_MODULES_URL }}
+        run: |
+          if [ -z "$PIGLET_MODULES_URL" ]; then
+            echo "PIGLET_MODULES_URL secret not set; building PKG without bundled Piglet/Shacc modules (Cairo fallback unless modules are in /data/self/system/common/lib/)"
+            exit 0
+          fi
+
+          work="$RUNNER_TEMP/piglet-modules"
+          extract="$work/extract"
+          flat="$work/flat"
+          archive="$work/archive"
+          rm -rf "$work"
+          mkdir -p "$extract" "$flat"
+
+          curl -fsSL --retry 3 -o "$archive" "$PIGLET_MODULES_URL"
+          if unzip -tq "$archive" >/dev/null 2>&1; then
+            unzip -oq "$archive" -d "$extract"
+          elif tar -tf "$archive" >/dev/null 2>&1; then
+            tar -xf "$archive" -C "$extract"
+          else
+            echo "::error::PIGLET_MODULES_URL archive is neither a valid zip nor tar archive"
+            exit 1
+          fi
+
+          for mod in libScePigletv2VSH.sprx libSceShaccVSH.sprx; do
+            found="$(find "$extract" -type f -name "$mod" | head -n 1)"
+            if [ -z "$found" ]; then
+              echo "::error::Missing $mod inside PIGLET_MODULES_URL archive"
+              exit 1
+            fi
+            cp "$found" "$flat/$mod"
+          done
+
+          sha256sum "$flat/libScePigletv2VSH.sprx" "$flat/libSceShaccVSH.sprx"
+          echo "PIGLET_MODULES_DIR=$flat" >> "$GITHUB_ENV"
+
       - name: Package FNF PS4
         working-directory: ps4/haxe
         run: |
           make -j"$(nproc)" all \
             LIME_ELF="$GITHUB_WORKSPACE/export/debug/ps4/obj/ApplicationMain-debug" \
-            GAME_ASSETS_DIR="$GITHUB_WORKSPACE/export/debug/linux/bin"
+            GAME_ASSETS_DIR="$GITHUB_WORKSPACE/export/debug/linux/bin" \
+            PIGLET_MODULES_DIR="${PIGLET_MODULES_DIR:-}"
           readelf -S out/Main | grep -q '\.debug_info'
 
       - name: Upload PKG artifact
