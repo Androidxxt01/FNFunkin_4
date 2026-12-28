@@ -16,6 +16,7 @@
   <flag value="-c" />
   <flag value="-fvisibility=hidden" />
   <flag value="-O2" />
+  <flag value="-march=btver2" />
   <flag value="-g" if="debug" />
   <flag value="-Wno-overflow" />
   <flag value="-DHX_LINUX" />

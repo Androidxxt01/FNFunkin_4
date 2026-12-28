@@ -1007,8 +1007,11 @@ class Project extends HXProject
     setHaxedef("lime_disable_assets_version");
 
     // Enable stack trace tracking. Good for debugging but has a (minor) performance impact.
-    setHaxedef("HXCPP_CHECK_POINTER");
-    setHaxedef("HXCPP_STACK_LINE");
+    if (!isPS4())
+    {
+      setHaxedef("HXCPP_CHECK_POINTER");
+      setHaxedef("HXCPP_STACK_LINE");
+    }
     setHaxedef("HXCPP_STACK_TRACE");
     setHaxedef("hscriptPos");
 

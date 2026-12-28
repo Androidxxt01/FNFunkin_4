@@ -46,8 +46,8 @@ static constexpr int kOutputWidth = 1280;
 static constexpr int kOutputHeight = 720;
 static constexpr int kFrameCount = 2;
 static constexpr size_t kAlign = 0x200000; // 2 MiB, same as the OpenOrbis sample
-static constexpr int kDefaultRenderWidth = 1280;
-static constexpr int kDefaultRenderHeight = 720;
+static constexpr int kDefaultRenderWidth = 640;
+static constexpr int kDefaultRenderHeight = 360;
 static constexpr uint64_t kStatsIntervalUs = 2000000;   // average every 2 s
 static constexpr uint64_t kHeartbeatIntervalUs = 1000000; // milestone every 1 s
 static constexpr uint64_t kFlipTimeoutUs = 5000000;     // give up waiting for a flip after 5 s
@@ -950,6 +950,22 @@ public:
       const size_t pixelCount = (size_t)kOutputWidth * (size_t)kOutputHeight;
       for (size_t i = 0; i < pixelCount; i++) {
         dst[i] = src32[i] | 0xFF000000u;
+      }
+    } else if (sw * 2 == kOutputWidth && sh * 2 == kOutputHeight) {
+      for (int y = 0; y < sh; y++) {
+        const uint32_t *srcRow = (const uint32_t *)(src + (size_t)y * (size_t)sstride);
+        uint32_t *dstRow0 = dst + (size_t)(y * 2) * kOutputWidth;
+        uint32_t *dstRow1 = dstRow0 + kOutputWidth;
+        for (int x = 0; x < sw; x++) {
+          const uint32_t px = srcRow[x] | 0xFF000000u;
+          dstRow0[x * 2] = px;
+          dstRow0[x * 2 + 1] = px;
+        }
+        for (int x = 0; x < sw; x++) {
+          const uint32_t px = srcRow[x] | 0xFF000000u;
+          dstRow1[x * 2] = px;
+          dstRow1[x * 2 + 1] = px;
+        }
       }
     } else {
       for (int y = 0; y < kOutputHeight; y++) {

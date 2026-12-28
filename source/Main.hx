@@ -151,6 +151,10 @@ class Main extends Sprite
     }
     #end
 
+    #if ps4
+    if (stage != null) stage.quality = openfl.display.StageQuality.LOW;
+    #end
+
     setupGame();
   }
 
