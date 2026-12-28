@@ -16,6 +16,7 @@
 // LoadExec("exit") stays as the fallback).
 #include <app/Application.h>
 #include <events/ApplicationEvent.h>
+#include <events/GamepadEvent.h>
 #include <events/KeyEvent.h>
 #include <events/RenderEvent.h>
 #include <system/DisplayMode.h>
@@ -41,8 +42,8 @@
 
 namespace lime {
 
-static constexpr int kOutputWidth = 1920;
-static constexpr int kOutputHeight = 1080;
+static constexpr int kOutputWidth = 1280;
+static constexpr int kOutputHeight = 720;
 static constexpr int kFrameCount = 2;
 static constexpr size_t kAlign = 0x200000; // 2 MiB, same as the OpenOrbis sample
 static constexpr int kDefaultRenderWidth = 1280;
@@ -65,12 +66,15 @@ static char *s_frameBuffers[kFrameCount] = {nullptr, nullptr};
 static OrbisVideoOutBufferAttribute s_attr{};
 static int s_active = 0;
 static int64_t s_frameId = 0;
+static int64_t s_pendingFlipId = -1;
 
 static int s_renderWidth = kDefaultRenderWidth;
 static int s_renderHeight = kDefaultRenderHeight;
 
 static int s_pad = -1;
 static uint32_t s_previousButtons = 0;
+static bool s_gamepadConnected = false;
+static double s_previousAxes[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 static bool s_running = true;
 
 static uint64_t s_statStart = 0;
@@ -900,15 +904,60 @@ public:
                    sw, sh, sstride, kOutputWidth, kOutputHeight);
     }
 
+    // Wait for the previous flip to complete before overwriting the back buffer
+    // so CPU rendering overlaps with display scanout.
+    if (s_pendingFlipId >= 0) {
+      bool flipped = false;
+      const uint64_t waitStart = sceKernelGetProcessTime();
+      while (sceKernelGetProcessTime() - waitStart < kFlipTimeoutUs) {
+        OrbisVideoOutFlipStatus status{};
+        const int32_t statusRc = sceVideoOutGetFlipStatus(s_video, &status);
+        if (statusRc < 0) {
+          ps4Log("[lime-ps4] sceVideoOutGetFlipStatus failed: 0x%08x (frame %lld)\n",
+                 (uint32_t)statusRc, (long long)s_pendingFlipId);
+          ps4ExitCleanly(1);
+        }
+        if (status.flipArg >= s_pendingFlipId) {
+          flipped = true;
+          break;
+        }
+
+        OrbisKernelEvent evt{};
+        int count = 0;
+        uint32_t timeoutUs = 100000; // 100 ms
+        const int32_t waitRc = sceKernelWaitEqueue(s_flipQueue, &evt, 1, &count, &timeoutUs);
+        if (waitRc != 0 && (uint32_t)waitRc != ORBIS_KERNEL_ERROR_ETIMEDOUT) {
+          static uint32_t waitErrors = 0;
+          if (waitErrors++ < 3) {
+            ps4Log("[lime-ps4] sceKernelWaitEqueue failed: 0x%08x (frame %lld); polling\n",
+                   (uint32_t)waitRc, (long long)s_pendingFlipId);
+          }
+          break;
+        }
+      }
+      if (!flipped) {
+        static uint32_t flipTimeouts = 0;
+        if (flipTimeouts++ < 3) {
+          ps4Log("[lime-ps4] flip wait timed out (frame %lld, buffer %d); continuing\n",
+                 (long long)s_pendingFlipId, s_active);
+        }
+      }
+    }
+
     uint32_t *dst = (uint32_t *)s_frameBuffers[s_active];
-    for (int y = 0; y < kOutputHeight; y++) {
-      const uint32_t *srcRow = (const uint32_t *)(src + (size_t)m_srcY[y] * (size_t)sstride);
-      uint32_t *dstRow = dst + (size_t)y * kOutputWidth;
-      for (int x = 0; x < kOutputWidth; x++) {
-        // Cairo ARGB32 is B,G,R,A premultiplied on little-endian, the same
-        // byte order as the A8B8G8R8 VideoOut buffer; force the alpha byte
-        // opaque so whatever Cairo left transparent shows as black.
-        dstRow[x] = srcRow[m_srcX[x]] | 0xFF000000u;
+    if (sw == kOutputWidth && sh == kOutputHeight && sstride == sw * 4) {
+      const uint32_t *src32 = (const uint32_t *)src;
+      const size_t pixelCount = (size_t)kOutputWidth * (size_t)kOutputHeight;
+      for (size_t i = 0; i < pixelCount; i++) {
+        dst[i] = src32[i] | 0xFF000000u;
+      }
+    } else {
+      for (int y = 0; y < kOutputHeight; y++) {
+        const uint32_t *srcRow = (const uint32_t *)(src + (size_t)m_srcY[y] * (size_t)sstride);
+        uint32_t *dstRow = dst + (size_t)y * kOutputWidth;
+        for (int x = 0; x < kOutputWidth; x++) {
+          dstRow[x] = srcRow[m_srcX[x]] | 0xFF000000u;
+        }
       }
     }
 
@@ -920,47 +969,7 @@ public:
       ps4ExitCleanly(1);
     }
 
-    // Wait for the flip to land through the equeue, bounded to 5 s total so a
-    // lost event cannot freeze the render loop. The flip status is re-checked
-    // on every wake-up; the queue event is just the fast path.
-    bool flipped = false;
-    const uint64_t waitStart = sceKernelGetProcessTime();
-    while (sceKernelGetProcessTime() - waitStart < kFlipTimeoutUs) {
-      OrbisVideoOutFlipStatus status{};
-      const int32_t statusRc = sceVideoOutGetFlipStatus(s_video, &status);
-      if (statusRc < 0) {
-        ps4Log("[lime-ps4] sceVideoOutGetFlipStatus failed: 0x%08x (frame %lld)\n",
-               (uint32_t)statusRc, (long long)frameId);
-        ps4ExitCleanly(1);
-      }
-      if (status.flipArg == frameId) {
-        flipped = true;
-        break;
-      }
-
-      OrbisKernelEvent evt{};
-      int count = 0;
-      uint32_t timeoutUs = 100000; // 100 ms
-      const int32_t waitRc = sceKernelWaitEqueue(s_flipQueue, &evt, 1, &count, &timeoutUs);
-      if (waitRc != 0 && (uint32_t)waitRc != ORBIS_KERNEL_ERROR_ETIMEDOUT) {
-        // Polling can still complete the flip on the next frame; do not spin
-        // forever on a broken equeue, and do not kill presentation here.
-        static uint32_t waitErrors = 0;
-        if (waitErrors++ < 3) {
-          ps4Log("[lime-ps4] sceKernelWaitEqueue failed: 0x%08x (frame %lld); polling\n",
-                 (uint32_t)waitRc, (long long)frameId);
-        }
-        break;
-      }
-    }
-    if (!flipped) {
-      static uint32_t flipTimeouts = 0;
-      if (flipTimeouts++ < 3) {
-        ps4Log("[lime-ps4] flip wait timed out (frame %lld, buffer %d); continuing\n",
-               (long long)frameId, s_active);
-      }
-    }
-
+    s_pendingFlipId = frameId;
     s_active = (s_active + 1) % kFrameCount;
   }
 
@@ -1124,24 +1133,73 @@ public:
 
   void pollPad() {
     if (s_pad < 0) return;
+
+    if (!s_gamepadConnected && GamepadEvent::callback != nullptr) {
+      GamepadEvent conn{};
+      conn.id = 0;
+      conn.type = GAMEPAD_CONNECT;
+      conn.timestamp = sceKernelGetProcessTime() / 1000.0;
+      GamepadEvent::Dispatch(&conn);
+      s_gamepadConnected = true;
+      ps4Log("[lime-ps4] gamepad 0 connected (DualShock 4)\n");
+    }
+
     OrbisPadData data{};
     if (scePadReadState(s_pad, &data) < 0) return;
+
+    const double ts = sceKernelGetProcessTime() / 1000.0;
     const uint32_t now = data.buttons;
-    const uint32_t mask[] = {ORBIS_PAD_BUTTON_LEFT, ORBIS_PAD_BUTTON_RIGHT, ORBIS_PAD_BUTTON_UP,
-                             ORBIS_PAD_BUTTON_DOWN, ORBIS_PAD_BUTTON_CROSS, ORBIS_PAD_BUTTON_CIRCLE};
-    const int code[] = {37, 39, 38, 40, 0x0d, 0x1b};
-    for (int i = 0; i < 6; i++) {
-      if ((now ^ s_previousButtons) & mask[i]) {
-        KeyEvent e{};
-        e.keyCode = code[i];
-        e.type = (now & mask[i]) ? KEY_DOWN : KEY_UP;
-        e.windowID = 1;
-        e.timestamp = sceKernelGetProcessTime() / 1000.0;
-        KeyEvent::Dispatch(&e);
+    static const uint32_t masks[] = {
+        ORBIS_PAD_BUTTON_CROSS,     // 0: A
+        ORBIS_PAD_BUTTON_CIRCLE,    // 1: B
+        ORBIS_PAD_BUTTON_SQUARE,    // 2: X
+        ORBIS_PAD_BUTTON_TRIANGLE,  // 3: Y
+        ORBIS_PAD_BUTTON_TOUCH_PAD, // 4: BACK
+        ORBIS_PAD_BUTTON_OPTIONS,   // 6: START
+        ORBIS_PAD_BUTTON_L3,        // 7: LEFT_STICK
+        ORBIS_PAD_BUTTON_R3,        // 8: RIGHT_STICK
+        ORBIS_PAD_BUTTON_L1,        // 9: LEFT_SHOULDER
+        ORBIS_PAD_BUTTON_R1,        // 10: RIGHT_SHOULDER
+        ORBIS_PAD_BUTTON_UP,        // 11: DPAD_UP
+        ORBIS_PAD_BUTTON_DOWN,      // 12: DPAD_DOWN
+        ORBIS_PAD_BUTTON_LEFT,      // 13: DPAD_LEFT
+        ORBIS_PAD_BUTTON_RIGHT      // 14: DPAD_RIGHT
+    };
+    static const int buttons[] = {0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14};
+    for (int i = 0; i < 14; i++) {
+      if ((now ^ s_previousButtons) & masks[i]) {
+        GamepadEvent e{};
+        e.id = 0;
+        e.button = buttons[i];
+        e.type = (now & masks[i]) ? GAMEPAD_BUTTON_DOWN : GAMEPAD_BUTTON_UP;
+        e.timestamp = ts;
+        GamepadEvent::Dispatch(&e);
       }
     }
     s_previousButtons = now;
-    if (now & ORBIS_PAD_BUTTON_OPTIONS) s_running = false;
+
+    const double axes[6] = {
+        ((double)data.leftStick.x - 128.0) / 128.0,
+        ((double)data.leftStick.y - 128.0) / 128.0,
+        ((double)data.rightStick.x - 128.0) / 128.0,
+        ((double)data.rightStick.y - 128.0) / 128.0,
+        (double)data.analogButtons.l2 / 255.0,
+        (double)data.analogButtons.r2 / 255.0
+    };
+    for (int a = 0; a < 6; a++) {
+      double diff = axes[a] - s_previousAxes[a];
+      if (diff < 0.0) diff = -diff;
+      if (diff > 0.02 || (axes[a] == 0.0 && s_previousAxes[a] != 0.0)) {
+        s_previousAxes[a] = axes[a];
+        GamepadEvent e{};
+        e.id = 0;
+        e.axis = a;
+        e.axisValue = axes[a];
+        e.type = GAMEPAD_AXIS_MOVE;
+        e.timestamp = ts;
+        GamepadEvent::Dispatch(&e);
+      }
+    }
   }
 
 private:

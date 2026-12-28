@@ -188,7 +188,33 @@ index b023763..f8a9764 100644
  	void gc_application(value handle)
  	{
  		Application *application = (Application *)val_data(handle);
-@@ -699,53 +731,64 @@ namespace lime
+@@ -418,8 +450,25 @@ namespace lime
+ 	value lime_font_get_family_name(value fontHandle)
+ 	{
+ 		Font *font = (Font *)val_data(fontHandle);
+ 		wchar_t *name = font->GetFamilyName();
++#ifdef LIME_PS4
++		value result = alloc_null();
++		if (name)
++		{
++			char buf[256];
++			size_t i = 0;
++			while (i + 1 < sizeof(buf) && name[i] != 0)
++			{
++				wchar_t ch = name[i];
++				buf[i] = (ch >= 0 && ch < 128) ? (char)ch : '?';
++				i++;
++			}
++			buf[i] = '\0';
++			result = alloc_string(buf);
++		}
++#else
+ 		value result = alloc_wstring(name);
++#endif
+ 		delete name;
+ 		return result;
+ 	}
+@@ -699,53 +748,64 @@ namespace lime
  
  		if (PNG::Decode(&resource, &imageBuffer))
  		{
