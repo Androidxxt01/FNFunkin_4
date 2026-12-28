@@ -87,6 +87,10 @@ static EGLSurface s_surface = EGL_NO_SURFACE;
 static EGLContext s_context = EGL_NO_CONTEXT;
 static OrbisPglWindow s_nativeWindow{};
 
+int32_t PS4GetPigletModuleHandle() {
+  return s_piglet;
+}
+
 static int s_video = -1;
 static OrbisKernelEqueue s_flipQueue = 0;
 static void *s_videoMem = nullptr;

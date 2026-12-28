@@ -463,11 +463,34 @@ diff --git a/project/src/bindings/opengl/OpenGLBindings.cpp b/project/src/bindin
  #include <string>
  #include <system/CFFIPointer.h>
  #include <system/Mutex.h>
-@@ -408,9 +419,112 @@
+@@ -408,9 +419,135 @@
  		glColorMask(red, green, blue, alpha);
  	}
  
 +#ifdef LIME_PS4
++	extern int32_t PS4GetPigletModuleHandle();
++
++	// EGL 1.4 eglGetProcAddress only resolves extension entry points on Piglet;
++	// core GLES 2.0 functions are exported directly by libScePigletv2VSH.sprx.
++	static void *ps4GetProcAddress(const char *name)
++	{
++		if (!name || name[0] == '\0')
++		{
++			return nullptr;
++		}
++		void *addr = (void *)(uintptr_t)eglGetProcAddress(name);
++		if (addr)
++		{
++			return addr;
++		}
++		const int32_t pigletHandle = PS4GetPigletModuleHandle();
++		if (pigletHandle >= 0 && sceKernelDlsym(pigletHandle, name, &addr) == 0 && addr)
++		{
++			return addr;
++		}
++		return nullptr;
++	}
++
 +	// Shader diagnostics for Piglet. Writes to klog only (sceKernelDebugOutText):
 +	// stderr is already wrapped to klog, so writing to both duplicates every line.
 +	static void ps4ShaderLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -532,7 +555,7 @@ diff --git a/project/src/bindings/opengl/OpenGLBindings.cpp b/project/src/bindin
 +		{
 +			return;
 +		}
-+		glCompileShader(shader);
+ 		glCompileShader(shader);
 +		GLint compileStatus = glGetShaderiv ? 0 : 1;
 +		if (glGetShaderiv)
 +		{
@@ -571,12 +594,12 @@ diff --git a/project/src/bindings/opengl/OpenGLBindings.cpp b/project/src/bindin
 +			             (int)sourceWritten, sourceBuf);
 +		}
 +#else
- 		glCompileShader(shader);
++		glCompileShader(shader);
 +#endif
  	}
  
  	void lime_gl_compressed_tex_image_2d(int target, int level, int internalformat, int width, int height, int border, int imageSize, double data)
-@@ -1749,7 +1863,18 @@
+@@ -1749,7 +1886,18 @@
  
  	void lime_gl_shader_source(int handle, HxString source)
  	{
@@ -595,12 +618,12 @@ diff --git a/project/src/bindings/opengl/OpenGLBindings.cpp b/project/src/bindin
  	}
  
  	void lime_gl_stencil_func(int func, int ref, int mask)
-@@ -2115,8 +2240,23 @@
+@@ -2115,8 +2263,23 @@
  #if defined(LIME_GLAD)
  
  #ifdef LIME_OPENGL_GLES2
 +#ifdef LIME_PS4
-+			int gladResult = gladLoadGLES2((GLADloadfunc)eglGetProcAddress);
++			int gladResult = gladLoadGLES2((GLADloadfunc)ps4GetProcAddress);
 +			ps4ShaderLog("[lime-ps4] gladLoadGLES2=%d glCompileShader=%p glShaderSource=%p glUseProgram=%p glDrawElements=%p\n",
 +			             gladResult,
 +			             (void *)(uintptr_t)glCompileShader,
@@ -619,7 +642,7 @@ diff --git a/project/src/bindings/opengl/OpenGLBindings.cpp b/project/src/bindin
  
  #ifdef LIME_OPENGL_GL
  			gladLoadGL((GLADloadfunc)SDL_GL_GetProcAddress);
-@@ -2124,6 +2264,7 @@
+@@ -2124,6 +2287,7 @@
  
  #endif
  
