@@ -899,16 +899,16 @@ struct PigletConfigPlan {
   uint64_t minFreeDirect; // skip when the largest free direct block is smaller
 };
 
-// Tried in order until eglGetDisplay() succeeds. Flexible memory is capped at
-// 96 MiB (falling back to 64/0) so ~160+ MiB stays free for hxcpp GC heap and
-// decoded audio PCM buffers.
+// Tried in order until eglGetDisplay() succeeds. Using videoShared direct memory
+// with flexible=0 gives Piglet up to 448 MiB for 4096x4096 FNF spritesheets
+// while leaving the full ~255 MiB flexible pool + ~256 MiB direct memory free
+// for hxcpp's GC heap and decoded audio buffers.
 static const PigletConfigPlan kPigletPlans[] = {
-  { 128ull << 20, 256ull << 20,  96ull << 20, 4u << 20, 4u << 20, 448ull << 20 },
-  { 128ull << 20, 256ull << 20,  64ull << 20, 4u << 20, 4u << 20, 448ull << 20 },
-  { 128ull << 20, 128ull << 20,  96ull << 20, 1u << 20, 1u << 20, 320ull << 20 },
-  {  64ull << 20, 128ull << 20,  96ull << 20, 1u << 20, 1u << 20, 0 },
-  {  64ull << 20, 128ull << 20,  64ull << 20, 1u << 20, 1u << 20, 0 },
-  {  64ull << 20,  64ull << 20,  64ull << 20, 1u << 20, 1u << 20, 0 },
+  {  64ull << 20, 448ull << 20,   0,          4u << 20, 4u << 20, 544ull << 20 },
+  {  64ull << 20, 384ull << 20,   0,          4u << 20, 4u << 20, 480ull << 20 },
+  {  64ull << 20, 256ull << 20,   0,          2u << 20, 2u << 20, 352ull << 20 },
+  { 128ull << 20, 256ull << 20, 160ull << 20, 2u << 20, 2u << 20, 448ull << 20 },
+  {  64ull << 20, 128ull << 20, 128ull << 20, 1u << 20, 1u << 20, 0 },
   {  64ull << 20, 128ull << 20,   0,          1u << 20, 1u << 20, 0 },
 };
 
