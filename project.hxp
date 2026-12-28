@@ -1012,7 +1012,7 @@ class Project extends HXProject
     setHaxedef("HXCPP_STACK_TRACE");
     setHaxedef("hscriptPos");
 
-    if (FEATURE_DEBUG_FUNCTIONS.isDisabled(this))
+    if (FEATURE_DEBUG_FUNCTIONS.isDisabled(this) || isPS4())
     {
       setHaxedef("FLX_NO_DEBUG"); // If we aren't using the Flixel debugger, strip it out.
       setHaxedef("analyzer-optimize"); // Optimize haxe code when not in debug to improve performance.
