@@ -17,15 +17,31 @@
 #include <cstring>
 
 namespace lime {
-struct FileState { FILE *file; Bytes *bytes; size_t pos; };
-File::File(const char *path,const char *mode) { auto *s=new FileState{fopen(path,mode),nullptr,0}; handle=s->file?s:nullptr; if(!handle) delete s; }
-File::File(Bytes *b) { handle=(b&&b->b)?new FileState{nullptr,b,0}:nullptr; }
-bool File::Close() { if(!handle)return false; auto*s=(FileState*)handle; if(s->file)fclose(s->file); delete s; handle=nullptr; return true; }
+struct FileState { FILE *file; unsigned char *buf; size_t len; size_t pos; };
+File::File(const char *path,const char *mode) {
+  FILE *f = path ? fopen(path,mode) : nullptr;
+  if (!f && path && path[0] != '/') {
+    char full[1024];
+    int n = snprintf(full, sizeof(full), "/app0/%s", path);
+    if (n > 0 && (size_t)n < sizeof(full)) f = fopen(full, mode);
+  }
+  handle = f ? new FileState{f, nullptr, 0, 0} : nullptr;
+}
+File::File(Bytes *b) {
+  if (!b) { handle = nullptr; return; }
+  if (b->length <= 0) { handle = new FileState{nullptr, nullptr, 0, 0}; return; }
+  if (!b->b) { handle = nullptr; return; }
+  unsigned char *copy = (unsigned char *)malloc((size_t)b->length);
+  if (!copy) { handle = nullptr; return; }
+  memcpy(copy, b->b, (size_t)b->length);
+  handle = new FileState{nullptr, copy, (size_t)b->length, 0};
+}
+bool File::Close() { if(!handle)return false; auto*s=(FileState*)handle; if(s->file)fclose(s->file); if(s->buf)free(s->buf); delete s; handle=nullptr; return true; }
 bool File::Flush() { auto*s=(FileState*)handle; return s&&s->file&&fflush(s->file)==0; }
-size_t File::Read(void*p,size_t n) { auto*s=(FileState*)handle; if(!s)return 0; if(s->file)return fread(p,1,n,s->file); size_t left=s->bytes->length-s->pos, take=n<left?n:left; memcpy(p,s->bytes->b+s->pos,take);s->pos+=take;return take; }
-int64_t File::Seek(int64_t n,int w) { auto*s=(FileState*)handle;if(!s)return -1;if(s->file){if(fseeko(s->file,n,w))return -1;return ftello(s->file);} int64_t base=w==SEEK_SET?0:w==SEEK_CUR?(int64_t)s->pos:s->bytes->length, p=base+n;if(p<0||p>s->bytes->length)return -1;s->pos=(size_t)p;return p; }
-int64_t File::Tell() { auto*s=(FileState*)handle;return !s?-1:s->file?ftello(s->file):(int64_t)s->pos; }
-size_t File::Write(const void*p,size_t n) { auto*s=(FileState*)handle;return s&&s->file?fwrite(p,1,n,s->file):0; }
+size_t File::Read(void*p,size_t n) { auto*s=(FileState*)handle; if(!s)return 0; if(s->file)return fread(p,1,n,s->file); if(!s->buf||s->pos>=s->len)return 0; size_t left=s->len-s->pos, take=n<left?n:left; memcpy(p,s->buf+s->pos,take); s->pos+=take; return take; }
+int64_t File::Seek(int64_t n,int w) { auto*s=(FileState*)handle; if(!s)return -1; if(s->file){if(fseeko(s->file,n,w))return -1; return ftello(s->file);} int64_t base=w==SEEK_SET?0:w==SEEK_CUR?(int64_t)s->pos:(int64_t)s->len; int64_t p=base+n; if(p<0)return -1; if(p>(int64_t)s->len)p=(int64_t)s->len; s->pos=(size_t)p; return p; }
+int64_t File::Tell() { auto*s=(FileState*)handle; return !s?-1:s->file?ftello(s->file):(int64_t)s->pos; }
+size_t File::Write(const void*p,size_t n) { auto*s=(FileState*)handle; return s&&s->file?fwrite(p,1,n,s->file):0; }
 
 Mutex::Mutex(){auto*m=(pthread_mutex_t*)malloc(sizeof(pthread_mutex_t)); if(m&&pthread_mutex_init(m,nullptr)==0)mutex=m;else{free(m);mutex=nullptr;}}
 Mutex::~Mutex(){if(mutex){pthread_mutex_destroy((pthread_mutex_t*)mutex);free(mutex);}}

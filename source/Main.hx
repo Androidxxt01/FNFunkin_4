@@ -31,6 +31,9 @@ using funkin.util.AnsiUtil;
 #if ps4
 @:buildXml("
 <set name='LIME_HARFBUZZ' value='1' />
+<set name='LIME_OGG' value='1' />
+<set name='LIME_DR_LIBS' value='1' />
+<set name='LIME_OPENAL' value='1' />
 <import name='${PS4_LIME_PROJECT}/project/Build.xml' />
 <target id='default'>
 	<target id='haxe' />
@@ -41,6 +44,9 @@ using funkin.util.AnsiUtil;
 	<files id='native-toolkit-pixman' if='LIME_PIXMAN' />
 	<files id='native-toolkit-freetype' if='LIME_FREETYPE' />
 	<files id='native-toolkit-harfbuzz' if='LIME_HARFBUZZ' />
+	<files id='native-toolkit-ogg' if='LIME_OGG' />
+	<files id='native-toolkit-vorbis' if='LIME_OGG' />
+	<files id='native-toolkit-dr_libs' if='LIME_DR_LIBS' />
 	<files id='native-toolkit-zlib' if='LIME_ZLIB' />
 	<files id='native-toolkit-lzma' if='LIME_LZMA' />
 </target>

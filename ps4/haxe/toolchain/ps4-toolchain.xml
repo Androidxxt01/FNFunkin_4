@@ -78,6 +78,7 @@
   <lib name="-lpthread" />
   <lib name="-ldl" />
   <lib name="-lSceVideoOut" />
+  <lib name="-lSceAudioOut" />
   <lib name="-lScePad" />
   <lib name="-lSceUserService" />
   <lib name="-lSceNet" />
