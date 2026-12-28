@@ -34,6 +34,8 @@ using funkin.util.AnsiUtil;
 <set name='LIME_OGG' value='1' />
 <set name='LIME_DR_LIBS' value='1' />
 <set name='LIME_OPENAL' value='1' />
+<set name='LIME_OPENGL' value='1' />
+<set name='LIME_GLAD' value='1' />
 <import name='${PS4_LIME_PROJECT}/project/Build.xml' />
 <target id='default'>
 	<target id='haxe' />
@@ -47,6 +49,7 @@ using funkin.util.AnsiUtil;
 	<files id='native-toolkit-ogg' if='LIME_OGG' />
 	<files id='native-toolkit-vorbis' if='LIME_OGG' />
 	<files id='native-toolkit-dr_libs' if='LIME_DR_LIBS' />
+	<files id='native-toolkit-glad' if='LIME_GLAD' />
 	<files id='native-toolkit-zlib' if='LIME_ZLIB' />
 	<files id='native-toolkit-lzma' if='LIME_LZMA' />
 </target>
@@ -158,7 +161,7 @@ class Main extends Sprite
     #end
 
     #if ps4
-    if (stage != null) stage.quality = openfl.display.StageQuality.LOW;
+    if (stage != null && stage.context3D == null) stage.quality = openfl.display.StageQuality.LOW;
     #end
 
     setupGame();

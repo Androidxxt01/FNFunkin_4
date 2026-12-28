@@ -1015,6 +1015,7 @@ class Project extends HXProject
     if (isPS4())
     {
       setHaxedef("lime_openal");
+      setHaxedef("lime_opengles");
     }
     setHaxedef("HXCPP_STACK_TRACE");
     setHaxedef("hscriptPos");

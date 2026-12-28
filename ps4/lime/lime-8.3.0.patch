@@ -16,12 +16,11 @@ index d863cb5..141232e 100644
 -	<set name="LIME_OPUS" value="1" />
 -	<set name="LIME_DR_LIBS" value="1" />
 -	<set name="LIME_OPENAL" value="1" if="windows || linux || mac || android || iphone" />
--	<set name="LIME_OPENGL" value="1" />
 +	<set name="LIME_OGG" value="1" unless="ps4" />
 +	<set name="LIME_OPUS" value="1" unless="ps4" />
 +	<set name="LIME_DR_LIBS" value="1" unless="ps4" />
 +	<set name="LIME_OPENAL" value="1" if="windows || linux || mac || android || iphone" unless="ps4" />
-+	<set name="LIME_OPENGL" value="1" unless="ps4" />
+ 	<set name="LIME_OPENGL" value="1" />
  	<set name="LIME_GLAD" value="1" if="LIME_OPENGL" unless="iphone" />
  	<set name="LIME_PIXMAN" value="1" />
 -	<set name="LIME_SDL" value="1" />
@@ -44,7 +43,8 @@ index d863cb5..141232e 100644
  
 -			<compilerflag value="-DLIME_OPENGL_GL" if="windows || mac || linux" />
 +			<compilerflag value="-DLIME_OPENGL_GL" if="windows || mac || linux" unless="ps4" />
- 			<compilerflag value="-DLIME_OPENGL_GLES2" if="android || iphone" />
+-			<compilerflag value="-DLIME_OPENGL_GLES2" if="android || iphone" />
++			<compilerflag value="-DLIME_OPENGL_GLES2" if="android || iphone || ps4" />
  			<compilerflag value="-DLIME_OPENGL" />
  
 @@ -181,6 +181,20 @@
@@ -337,26 +337,52 @@ index 97e3c69..f28a20c 100644
  import lime.math.Rectangle;
  import lime.math.Vector2;
  import lime.system.CFFI;
-@@ -132,6 +137,18 @@ class NativeWindow
+@@ -132,6 +137,44 @@ class NativeWindow
  		var context = new RenderContext();
  		context.window = parent;
  
 +		#if ps4
-+		// PS4 renders into a Cairo ARGB32 image surface and presents it through
-+		// SceVideoOut; there is no Piglet or EGL context on this path.
-+		var surface = new CairoImageSurface(CairoFormat.ARGB32, parent.__width, parent.__height);
-+		var cairo = new Cairo(surface);
-+		#if (!macro && lime_cffi)
-+		NativeCFFI.lime_window_set_cairo_surface(handle, surface);
-+		#end
-+		context.cairo = cairo;
-+		context.type = CAIRO;
-+		context.version = Cairo.versionString;
++		if (NativeCFFI.lime_window_get_context(handle) != 0)
++		{
++			var gl = new NativeOpenGLRenderContext();
++
++			#if lime_opengl
++			context.gl = gl;
++			#end
++
++			context.gles2 = gl;
++			context.webgl = gl;
++			context.type = gl.type;
++			context.version = Std.string(gl.version);
++
++			if (gl.type == OPENGLES && gl.version >= 3)
++			{
++				context.gles3 = gl;
++				context.webgl2 = gl;
++			}
++
++			if (GL.context == null)
++			{
++				GL.context = gl;
++			}
++		}
++		else
++		{
++			// Fallback when Piglet + Shacc modules are unavailable: render into a
++			// Cairo ARGB32 image surface and present through SceVideoOut.
++			contextAttributes.hardware = false;
++			var surface = new CairoImageSurface(CairoFormat.ARGB32, parent.__width, parent.__height);
++			var cairo = new Cairo(surface);
++			NativeCFFI.lime_window_set_cairo_surface(handle, surface);
++			context.cairo = cairo;
++			context.type = CAIRO;
++			context.version = Cairo.versionString;
++		}
 +		#else
  		var gl = new NativeOpenGLRenderContext();
  
  		#if lime_opengl
-@@ -153,6 +170,7 @@ class NativeWindow
+@@ -153,6 +196,7 @@ class NativeWindow
  		{
  			GL.context = gl;
  		}
@@ -399,6 +425,207 @@ index 8d166ba..a7bb99a 100644
 +
  				case HTML5:
  					platform = new HTML5Platform(command, project, targetFlags);
+ 
+diff --git a/project/lib/glad-files.xml b/project/lib/glad-files.xml
+--- a/project/lib/glad-files.xml
++++ b/project/lib/glad-files.xml
+@@ -4,9 +4,9 @@
+ 
+ 		<compilerflag value="-I${NATIVE_TOOLKIT_PATH}/glad/include" />
+ 
+-		<file name="${NATIVE_TOOLKIT_PATH}/glad/src/gl.c" if="windows || mac || linux" />
++		<file name="${NATIVE_TOOLKIT_PATH}/glad/src/gl.c" if="windows || mac || linux" unless="ps4" />
+ 
+-		<file name="${NATIVE_TOOLKIT_PATH}/glad/src/gles2.c" if="android || rpi" />
++		<file name="${NATIVE_TOOLKIT_PATH}/glad/src/gles2.c" if="android || rpi || ps4" />
+ 
+ 	</files>
+ 
+diff --git a/project/src/bindings/opengl/OpenGLBindings.cpp b/project/src/bindings/opengl/OpenGLBindings.cpp
+--- a/project/src/bindings/opengl/OpenGLBindings.cpp
++++ b/project/src/bindings/opengl/OpenGLBindings.cpp
+@@ -2,7 +2,18 @@
+ 
+ #include <hx/CFFIPrime.h>
+ #include <map>
++#ifndef LIME_PS4
+ #include <SDL3/SDL.h>
++#else
++// Only EGL is needed for eglGetProcAddress. Pigletv2VSH.h pulls in
++// GLES2/gl2ext.h, whose PFN* typedefs collide with glad's gles2.h.
++#include <EGL/egl.h>
++#include <orbis/libkernel.h>
++#include <cstdarg>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#endif
+ #include <string>
+ #include <system/CFFIPointer.h>
+ #include <system/Mutex.h>
+@@ -408,9 +419,112 @@
+ 		glColorMask(red, green, blue, alpha);
+ 	}
+ 
++#ifdef LIME_PS4
++	// Shader diagnostics for Piglet. Writes to klog only (sceKernelDebugOutText):
++	// stderr is already wrapped to klog, so writing to both duplicates every line.
++	static void ps4ShaderLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
++	static void ps4ShaderLog(const char *fmt, ...)
++	{
++		char line[1024];
++		va_list args;
++		va_start(args, fmt);
++		int len = vsnprintf(line, sizeof(line), fmt, args);
++		va_end(args);
++		if (len <= 0)
++		{
++			return;
++		}
++		sceKernelDebugOutText(0, line);
++	}
++
++	// OpenFL's Shader.hx always prepends "#version <__glVersion>", which Piglet's
++	// libSceShaccVSH GLSL ES 1.00 compiler rejects. Strip any #version directive line.
++	static std::string ps4StripShaderVersion(const char *src)
++	{
++		if (!src || src[0] == '\0')
++		{
++			return std::string();
++		}
++		std::string out;
++		out.reserve(strlen(src));
++		const char *p = src;
++		while (*p != '\0')
++		{
++			const char *lineStart = p;
++			const char *lineEnd = strchr(p, '\n');
++			const char *next = lineEnd ? (lineEnd + 1) : (p + strlen(p));
++			const char *trim = lineStart;
++			while (trim < next && (*trim == ' ' || *trim == '\t' || *trim == '\r'))
++			{
++				trim++;
++			}
++			bool isVersion = false;
++			if ((size_t)(next - trim) >= 8 && strncmp(trim, "#version", 8) == 0)
++			{
++				const char *after = trim + 8;
++				if (after == next || *after == ' ' || *after == '\t' || *after == '\r' || *after == '\n')
++				{
++					isVersion = true;
++				}
++			}
++			if (!isVersion)
++			{
++				out.append(lineStart, (size_t)(next - lineStart));
++			}
++			p = next;
++		}
++		return out;
++	}
++#endif
++
+ 	void lime_gl_compile_shader(int shader)
+ 	{
++#ifdef LIME_PS4
++		if (!glCompileShader)
++		{
++			return;
++		}
++		glCompileShader(shader);
++		GLint compileStatus = glGetShaderiv ? 0 : 1;
++		if (glGetShaderiv)
++		{
++			glGetShaderiv(shader, GL_COMPILE_STATUS, &compileStatus);
++		}
++		if (compileStatus == 0)
++		{
++			GLint shaderType = 0;
++			if (glGetShaderiv)
++			{
++				glGetShaderiv(shader, GL_SHADER_TYPE, &shaderType);
++			}
++			char logBuf[512];
++			logBuf[0] = '\0';
++			GLsizei logWritten = 0;
++			if (glGetShaderInfoLog)
++			{
++				glGetShaderInfoLog(shader, (GLsizei)sizeof(logBuf) - 1, &logWritten, logBuf);
++				if (logWritten < 0) logWritten = 0;
++				if (logWritten >= (GLsizei)sizeof(logBuf)) logWritten = (GLsizei)sizeof(logBuf) - 1;
++				logBuf[logWritten] = '\0';
++			}
++			char sourceBuf[401];
++			sourceBuf[0] = '\0';
++			GLsizei sourceWritten = 0;
++			if (glGetShaderSource)
++			{
++				glGetShaderSource(shader, (GLsizei)sizeof(sourceBuf) - 1, &sourceWritten, sourceBuf);
++				if (sourceWritten < 0) sourceWritten = 0;
++				if (sourceWritten >= (GLsizei)sizeof(sourceBuf)) sourceWritten = (GLsizei)sizeof(sourceBuf) - 1;
++				sourceBuf[sourceWritten] = '\0';
++			}
++			ps4ShaderLog("[lime-ps4] shader %d (type=0x%04x) compile failed: %s\n",
++			             shader, (unsigned)shaderType, logBuf);
++			ps4ShaderLog("[lime-ps4] failed shader source (first %d chars):\n%s\n",
++			             (int)sourceWritten, sourceBuf);
++		}
++#else
+ 		glCompileShader(shader);
++#endif
+ 	}
+ 
+ 	void lime_gl_compressed_tex_image_2d(int target, int level, int internalformat, int width, int height, int border, int imageSize, double data)
+@@ -1749,7 +1863,18 @@
+ 
+ 	void lime_gl_shader_source(int handle, HxString source)
+ 	{
++#ifdef LIME_PS4
++		if (!glShaderSource || !source.__s)
++		{
++			return;
++		}
++		std::string filtered = ps4StripShaderVersion(source.__s);
++		const GLchar *ptr = filtered.c_str();
++		GLint len = (GLint)filtered.size();
++		glShaderSource(handle, 1, &ptr, &len);
++#else
+ 		glShaderSource(handle, 1, &source.__s, 0);
++#endif
+ 	}
+ 
+ 	void lime_gl_stencil_func(int func, int ref, int mask)
+@@ -2115,8 +2240,23 @@
+ #if defined(LIME_GLAD)
+ 
+ #ifdef LIME_OPENGL_GLES2
++#ifdef LIME_PS4
++			int gladResult = gladLoadGLES2((GLADloadfunc)eglGetProcAddress);
++			ps4ShaderLog("[lime-ps4] gladLoadGLES2=%d glCompileShader=%p glShaderSource=%p glUseProgram=%p glDrawElements=%p\n",
++			             gladResult,
++			             (void *)(uintptr_t)glCompileShader,
++			             (void *)(uintptr_t)glShaderSource,
++			             (void *)(uintptr_t)glUseProgram,
++			             (void *)(uintptr_t)glDrawElements);
++			if (gladResult == 0 || !glCompileShader || !glShaderSource)
++			{
++				result = false;
++				return false;
++			}
++#else
+ 			gladLoadGLES2((GLADloadfunc)SDL_GL_GetProcAddress);
+ #endif
++#endif
+ 
+ #ifdef LIME_OPENGL_GL
+ 			gladLoadGL((GLADloadfunc)SDL_GL_GetProcAddress);
+@@ -2124,6 +2264,7 @@
+ 
+ #endif
+ 
++			result = true;
+ 			initialized = true;
+ 		}
  
 diff --git a/project/src/media/decoders/OggDecoder.cpp b/project/src/media/decoders/OggDecoder.cpp
 index 0000000..0000000 100644

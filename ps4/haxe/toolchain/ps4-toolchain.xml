@@ -85,6 +85,7 @@
   <lib name="-lSceShellCoreUtil" />
   <lib name="-lSceSysmodule" />
   <lib name="-lSceSystemService" />
+  <lib name="-lScePigletv2VSH" />
   <lib name="-lSceRtc" />
   <lib name="-lSceRandom" />
   <lib name="${OO_PS4_TOOLCHAIN}/lib/crt1.o" />

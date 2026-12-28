@@ -1,11 +1,12 @@
-// language: C++, file: PS4Application.cpp, target: PS4 (OpenOrbis / SceVideoOut)
-// Lime application/window backend on OpenOrbis without Piglet or EGL.
-//
-// OpenFL/Flixel draw through Lime's Cairo software path into a Cairo ARGB32
-// image surface sized to the render resolution (default 1280x720, override
-// with FUNKIN_PS4_RENDER=WxH). ContextFlip reads that surface, upscales it
-// nearest-neighbor into a 1920x1080 direct-memory framebuffer registered with
-// SceVideoOut and waits for the flip to land at VSYNC.
+// language: C++, file: PS4Application.cpp, target: PS4 (OpenOrbis / Piglet GLES2 + Cairo fallback)
+// Lime application/window backend on OpenOrbis supporting two modes in one PKG:
+//   1. Hardware GPU rendering via Piglet (EGL 1.4 + OpenGL ES 2.0) + Shacc
+//      (libSceShaccVSH.sprx) runtime GLSL compiler when the matched pair is
+//      available in /app0/sce_module, /data/self/system/common/lib, or the
+//      system sandbox common/lib directory.
+//   2. Automatic fallback to Lime's Cairo software renderer into a Cairo ARGB32
+//      image surface presented through SceVideoOut when Shacc/Piglet are not
+//      available, Piglet init fails, or /data/funkin/force_cairo exists.
 //
 // Startup keeps the module load order from the working PS4 homebrew ports and
 // logs every step through sceKernelDebugOutText. A crash handler is installed
@@ -29,6 +30,9 @@
 #include <orbis/UserService.h>
 #include <orbis/Pad.h>
 #include <orbis/VideoOut.h>
+#include <orbis/Pigletv2VSH.h>
+#include <EGL/egl.h>
+#include <GLES2/gl2.h>
 #include <cairo.h>
 
 #include <errno.h>
@@ -43,6 +47,14 @@
 
 namespace lime {
 
+// Declared here instead of including OpenGLBindings.h: that header pulls in
+// glad's gles2.h, whose PFN* typedefs collide with OpenOrbis <GLES2/gl2ext.h>
+// pulled in by <orbis/Pigletv2VSH.h>.
+class OpenGLBindings {
+public:
+  static bool Init();
+};
+
 bool PS4IsInBackground();
 
 static constexpr int kOutputWidth = 1280;
@@ -51,6 +63,11 @@ static constexpr int kFrameCount = 2;
 static constexpr size_t kAlign = 0x200000; // 2 MiB, same as the OpenOrbis sample
 static constexpr int kDefaultRenderWidth = 640;
 static constexpr int kDefaultRenderHeight = 360;
+static constexpr int kMaxPigletWidth = 1920;
+static constexpr int kMaxPigletHeight = 1080;
+static const char *const kBundledPigletDir = "/app0/sce_module";
+static const char *const kUserPigletDir = "/data/self/system/common/lib";
+static const char *const kForceCairoMarker = "/data/funkin/force_cairo";
 static constexpr uint64_t kStatsIntervalUs = 2000000;   // average every 2 s
 static constexpr uint64_t kHeartbeatIntervalUs = 1000000; // milestone every 1 s
 static constexpr uint64_t kFlipTimeoutUs = 5000000;     // give up waiting for a flip after 5 s
@@ -59,6 +76,16 @@ static constexpr size_t kAltStackSize = 64 * 1024;
 static constexpr uint64_t kEbootBase = 0x400000ull;   // eboot PT_LOAD start
 static constexpr uint64_t kEbootEnd = 0x161c000ull;   // end of the eboot image
 static constexpr int kStackScanWords = 24;
+
+static bool s_pigletModulesReady = false;
+static bool s_usePiglet = false;
+static int32_t s_piglet = -1;
+static int32_t s_shacc = -1;
+static int32_t s_precompiled = -1;
+static EGLDisplay s_display = EGL_NO_DISPLAY;
+static EGLSurface s_surface = EGL_NO_SURFACE;
+static EGLContext s_context = EGL_NO_CONTEXT;
+static OrbisPglWindow s_nativeWindow{};
 
 static int s_video = -1;
 static OrbisKernelEqueue s_flipQueue = 0;
@@ -713,9 +740,9 @@ static void loadSystemModules(const char *dir, bool fallbackVideoOut, bool fallb
 }
 
 // Strict "WxH" parser: digits only, no sign, no trailing characters, and the
-// result must fit the 1920x1080 output. Avoids sscanf("%d") overflow on a
+// result must fit [64..maxW] x [64..maxH]. Avoids sscanf("%d") overflow on a
 // hostile or corrupt environment string.
-static bool parseRenderSize(const char *text, int *width, int *height) {
+static bool parseRenderSize(const char *text, int maxW, int maxH, int *width, int *height) {
   if (text == nullptr || text[0] == '\0') return false;
   int values[2] = {0, 0};
   const char *p = text;
@@ -734,8 +761,7 @@ static bool parseRenderSize(const char *text, int *width, int *height) {
     }
   }
   if (*p != '\0') return false;
-  if (values[0] < 64 || values[0] > kOutputWidth || values[1] < 64 ||
-      values[1] > kOutputHeight) {
+  if (values[0] < 64 || values[0] > maxW || values[1] < 64 || values[1] > maxH) {
     return false;
   }
   *width = values[0];
@@ -744,23 +770,329 @@ static bool parseRenderSize(const char *text, int *width, int *height) {
 }
 
 // Render resolution comes from FUNKIN_PS4_RENDER="WxH" when set and valid,
-// otherwise the window size the application asked for (project.xml, 1280x720),
-// clamped to the 1920x1080 output. ContextFlip upscales with nearest-neighbor.
-static void resolveRenderSize(int requestedW, int requestedH) {
-  s_renderWidth = (requestedW >= 64 && requestedW <= kOutputWidth) ? requestedW : kDefaultRenderWidth;
-  s_renderHeight = (requestedH >= 64 && requestedH <= kOutputHeight) ? requestedH : kDefaultRenderHeight;
+// otherwise the window size the application asked for (clamped to maxW x maxH),
+// or fallbackW x fallbackH when outside range.
+static void resolveRenderSize(int requestedW, int requestedH, int maxW, int maxH,
+                              int fallbackW, int fallbackH) {
+  s_renderWidth = (requestedW >= 64 && requestedW <= maxW) ? requestedW : fallbackW;
+  s_renderHeight = (requestedH >= 64 && requestedH <= maxH) ? requestedH : fallbackH;
 
   const char *env = getenv("FUNKIN_PS4_RENDER");
   if (env == nullptr || env[0] == '\0') return;
 
   int w = 0, h = 0;
-  if (parseRenderSize(env, &w, &h)) {
+  if (parseRenderSize(env, maxW, maxH, &w, &h)) {
     s_renderWidth = w;
     s_renderHeight = h;
   } else {
     ps4Log("[lime-ps4] invalid FUNKIN_PS4_RENDER=\"%s\" (want WxH, 64..%d x 64..%d); keeping %dx%d\n",
-           env, kOutputWidth, kOutputHeight, s_renderWidth, s_renderHeight);
+           env, maxW, maxH, s_renderWidth, s_renderHeight);
   }
+}
+
+// Loads a matched libScePigletv2VSH.sprx + libSceShaccVSH.sprx pair from the
+// same directory. Pre-checking both files avoids loading retail Piglet
+// without Shacc when falling back to Cairo software rendering.
+static bool loadPigletModules() {
+  if (access(kForceCairoMarker, F_OK) == 0) {
+    ps4Log("[lime-ps4] %s present; forcing Cairo software fallback\n", kForceCairoMarker);
+    return false;
+  }
+
+  char systemDir[256];
+  const bool hasSystemDir = moduleDir(systemDir, sizeof(systemDir));
+
+  const char *candidates[3] = {kBundledPigletDir, kUserPigletDir, hasSystemDir ? systemDir : nullptr};
+  const char *selectedDir = nullptr;
+  char pigletPath[320];
+  char shaccPath[320];
+  for (int i = 0; i < 3; i++) {
+    const char *dir = candidates[i];
+    if (dir == nullptr) continue;
+    const int n1 = snprintf(pigletPath, sizeof(pigletPath), "%s/libScePigletv2VSH.sprx", dir);
+    const int n2 = snprintf(shaccPath, sizeof(shaccPath), "%s/libSceShaccVSH.sprx", dir);
+    if (n1 <= 0 || (size_t)n1 >= sizeof(pigletPath) || n2 <= 0 || (size_t)n2 >= sizeof(shaccPath)) {
+      continue;
+    }
+    if (access(pigletPath, F_OK) == 0 && access(shaccPath, F_OK) == 0) {
+      selectedDir = dir;
+      break;
+    }
+  }
+
+  if (selectedDir == nullptr) {
+    char userPiglet[320];
+    char userShacc[320];
+    snprintf(userPiglet, sizeof(userPiglet), "%s/libScePigletv2VSH.sprx", kUserPigletDir);
+    snprintf(userShacc, sizeof(userShacc), "%s/libSceShaccVSH.sprx", kUserPigletDir);
+    const bool hasUserPiglet = access(userPiglet, F_OK) == 0;
+    const bool hasUserShacc = access(userShacc, F_OK) == 0;
+    ps4Log("[lime-ps4] Piglet+Shacc pair not found (in %s: Piglet=%s, Shacc=%s); "
+           "copy both libScePigletv2VSH.sprx and libSceShaccVSH.sprx to %s/ for GPU rendering. "
+           "Using Cairo software fallback.\n",
+           kUserPigletDir, hasUserPiglet ? "yes" : "MISSING", hasUserShacc ? "yes" : "MISSING",
+           kUserPigletDir);
+    return false;
+  }
+
+  ps4Log("[lime-ps4] loading Piglet+Shacc pair from %s\n", selectedDir);
+  s_piglet = loadModule(pigletPath);
+  if (s_piglet < 0) {
+    ps4Log("[lime-ps4] failed to load %s; falling back to Cairo\n", pigletPath);
+    return false;
+  }
+
+  s_shacc = loadModule(shaccPath);
+  if (s_shacc < 0) {
+    ps4Log("[lime-ps4] failed to load %s; falling back to Cairo\n", shaccPath);
+    return false;
+  }
+
+  if (hasSystemDir) {
+    char precompiledPath[320];
+    const int n = snprintf(precompiledPath, sizeof(precompiledPath),
+                           "%s/libScePrecompiledShaders.sprx", systemDir);
+    if (n > 0 && (size_t)n < sizeof(precompiledPath) && access(precompiledPath, F_OK) == 0) {
+      s_precompiled = loadModule(precompiledPath);
+    }
+  }
+
+  return true;
+}
+
+// The OpenOrbis header declares the out parameters of the memory queries by
+// value; cast to the real signatures.
+static size_t largestFreeDirectBlock() {
+  typedef int32_t (*AvailableDirectFn)(off_t, off_t, size_t, off_t *, size_t *);
+  AvailableDirectFn fn = (AvailableDirectFn)(void *)sceKernelAvailableDirectMemorySize;
+  off_t physicalAddress = 0;
+  size_t size = 0;
+  if (fn(0, (off_t)sceKernelGetDirectMemorySize(), 0, &physicalAddress, &size) < 0) return 0;
+  return size;
+}
+
+static size_t freeFlexibleMemory() {
+  typedef int32_t (*AvailableFlexibleFn)(size_t *);
+  AvailableFlexibleFn fn = (AvailableFlexibleFn)(void *)sceKernelAvailableFlexibleMemorySize;
+  size_t size = 0;
+  if (fn(&size) < 0) return 0;
+  return size;
+}
+
+static void logMemory(const char *stage) {
+  const size_t totalDirect = sceKernelGetDirectMemorySize();
+  ps4Log("[lime-ps4] memory %s: direct total %u MiB, largest free direct block %u MiB, free flexible %u MiB\n",
+         stage, (unsigned)(totalDirect >> 20), (unsigned)(largestFreeDirectBlock() >> 20),
+         (unsigned)(freeFlexibleMemory() >> 20));
+}
+
+struct PigletConfigPlan {
+  uint64_t systemShared;
+  uint64_t videoShared;
+  uint64_t flexible; // 0 -> do not use the flexible pool at all
+  uint32_t drawCommandBuffer;
+  uint32_t lcueResourceBuffer;
+  uint64_t minFreeDirect; // skip when the largest free direct block is smaller
+};
+
+// Tried in order until eglGetDisplay() succeeds. Flexible memory is capped at
+// 96 MiB (falling back to 64/0) so ~160+ MiB stays free for hxcpp GC heap and
+// decoded audio PCM buffers.
+static const PigletConfigPlan kPigletPlans[] = {
+  { 128ull << 20, 256ull << 20,  96ull << 20, 4u << 20, 4u << 20, 448ull << 20 },
+  { 128ull << 20, 256ull << 20,  64ull << 20, 4u << 20, 4u << 20, 448ull << 20 },
+  { 128ull << 20, 128ull << 20,  96ull << 20, 1u << 20, 1u << 20, 320ull << 20 },
+  {  64ull << 20, 128ull << 20,  96ull << 20, 1u << 20, 1u << 20, 0 },
+  {  64ull << 20, 128ull << 20,  64ull << 20, 1u << 20, 1u << 20, 0 },
+  {  64ull << 20,  64ull << 20,  64ull << 20, 1u << 20, 1u << 20, 0 },
+  {  64ull << 20, 128ull << 20,   0,          1u << 20, 1u << 20, 0 },
+};
+
+static const char *glString(GLenum name) {
+  const char *value = (const char *)glGetString(name);
+  return value ? value : "(null)";
+}
+
+static void destroyPigletContext() {
+  if (s_display != EGL_NO_DISPLAY) {
+    eglMakeCurrent(s_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    if (s_surface != EGL_NO_SURFACE) {
+      eglDestroySurface(s_display, s_surface);
+      s_surface = EGL_NO_SURFACE;
+    }
+    if (s_context != EGL_NO_CONTEXT) {
+      eglDestroyContext(s_display, s_context);
+      s_context = EGL_NO_CONTEXT;
+    }
+    eglTerminate(s_display);
+    s_display = EGL_NO_DISPLAY;
+  }
+  s_surface = EGL_NO_SURFACE;
+  s_context = EGL_NO_CONTEXT;
+}
+
+static bool tryPigletPlan(const PigletConfigPlan &plan, int width, int height) {
+  OrbisPglConfig config{};
+  config.size = sizeof(config);
+  config.flags = ORBIS_PGL_FLAGS_USE_COMPOSITE_EXT | 0x60;
+  if (plan.flexible != 0) config.flags |= ORBIS_PGL_FLAGS_USE_FLEXIBLE_MEMORY;
+  config.processOrder = 1;
+  config.systemSharedMemorySize = plan.systemShared;
+  config.videoSharedMemorySize = plan.videoShared;
+  config.maxMappedFlexibleMemory = plan.flexible;
+  config.drawCommandBufferSize = plan.drawCommandBuffer;
+  config.lcueResourceBufferSize = plan.lcueResourceBuffer;
+  config.dbgPosCmd_0x40 = (uint32_t)width;
+  config.dbgPosCmd_0x44 = (uint32_t)height;
+  config.dbgPosCmd_0x48 = 0;
+  config.dbgPosCmd_0x4C = 0;
+  config.unk_0x5C = 2;
+
+  ps4Log("[lime-ps4] pgl config: system %u MiB, video %u MiB, flexible %u MiB, draw %u MiB, lcue %u MiB, flags 0x%x, order %u\n",
+         (unsigned)(plan.systemShared >> 20), (unsigned)(plan.videoShared >> 20),
+         (unsigned)(plan.flexible >> 20), (unsigned)(plan.drawCommandBuffer >> 20),
+         (unsigned)(plan.lcueResourceBuffer >> 20), (unsigned)config.flags, (unsigned)config.processOrder);
+  if (!scePigletSetConfigurationVSH(&config)) {
+    ps4Log("[lime-ps4] scePigletSetConfigurationVSH rejected this configuration\n");
+    return false;
+  }
+
+  ps4Log("[lime-ps4] eglGetDisplay\n");
+  s_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+  if (s_display == EGL_NO_DISPLAY) {
+    ps4Log("[lime-ps4] eglGetDisplay failed (eglGetError 0x%x)\n", (unsigned)eglGetError());
+    logMemory("after failed eglGetDisplay");
+    return false;
+  }
+  ps4Log("[lime-ps4] eglGetDisplay ok\n");
+  return true;
+}
+
+static bool choosePigletConfig(EGLConfig *outConfig) {
+  static const EGLint kDepthStencil[][2] = { { 24, 8 }, { 24, 0 }, { 16, 0 }, { 0, 0 } };
+  for (const auto &ds : kDepthStencil) {
+    const EGLint attrs[] = {
+      EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+      EGL_DEPTH_SIZE, ds[0], EGL_STENCIL_SIZE, ds[1],
+      EGL_SAMPLE_BUFFERS, 0, EGL_SAMPLES, 0,
+      EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+      EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+      EGL_NONE
+    };
+    EGLint count = 0;
+    if (eglChooseConfig(s_display, attrs, outConfig, 1, &count) && count >= 1) {
+      EGLint depth = 0, stencil = 0;
+      eglGetConfigAttrib(s_display, *outConfig, EGL_DEPTH_SIZE, &depth);
+      eglGetConfigAttrib(s_display, *outConfig, EGL_STENCIL_SIZE, &stencil);
+      ps4Log("[lime-ps4] eglChooseConfig: requested depth %d / stencil %d, got depth %d / stencil %d\n",
+             (int)ds[0], (int)ds[1], (int)depth, (int)stencil);
+      return true;
+    }
+    ps4Log("[lime-ps4] eglChooseConfig(depth %d, stencil %d) failed: count %d, error 0x%x\n",
+           (int)ds[0], (int)ds[1], (int)count, (unsigned)eglGetError());
+  }
+  return false;
+}
+
+static bool createPigletContext(int width, int height) {
+  logMemory("before Piglet");
+
+  bool haveDisplay = false;
+  for (const PigletConfigPlan &plan : kPigletPlans) {
+    if (plan.minFreeDirect != 0) {
+      const size_t largest = largestFreeDirectBlock();
+      if (largest < plan.minFreeDirect) {
+        ps4Log("[lime-ps4] skip plan %u+%u MiB: largest free direct block %u MiB < %u MiB\n",
+               (unsigned)(plan.systemShared >> 20), (unsigned)(plan.videoShared >> 20),
+               (unsigned)(largest >> 20), (unsigned)(plan.minFreeDirect >> 20));
+        continue;
+      }
+    }
+    if (tryPigletPlan(plan, width, height)) {
+      haveDisplay = true;
+      break;
+    }
+  }
+  if (!haveDisplay) {
+    ps4Log("[lime-ps4] eglGetDisplay failed with every Piglet configuration\n");
+    return false;
+  }
+  logMemory("after eglGetDisplay");
+
+  EGLint major = 0, minor = 0;
+  ps4Milestone("Piglet: eglInitialize");
+  if (!eglInitialize(s_display, &major, &minor)) {
+    ps4Log("[lime-ps4] eglInitialize failed: 0x%x\n", (unsigned)eglGetError());
+    destroyPigletContext();
+    return false;
+  }
+  ps4Log("[lime-ps4] EGL %d.%d\n", (int)major, (int)minor);
+
+  ps4Milestone("Piglet: eglBindAPI");
+  if (!eglBindAPI(EGL_OPENGL_ES_API)) {
+    ps4Log("[lime-ps4] eglBindAPI failed: 0x%x\n", (unsigned)eglGetError());
+    destroyPigletContext();
+    return false;
+  }
+
+  // Keep swap interval 0: setting interval 1 after eglMakeCurrent has been
+  // reported to hang eglSwapBuffers forever on PS4 hardware. Update() paces
+  // frames at frameUsec.
+  if (!eglSwapInterval(s_display, 0)) {
+    ps4Log("[lime-ps4] eglSwapInterval(0) failed: 0x%x\n", (unsigned)eglGetError());
+  }
+
+  EGLConfig config{};
+  if (!choosePigletConfig(&config)) {
+    ps4Log("[lime-ps4] no usable EGL configuration\n");
+    destroyPigletContext();
+    return false;
+  }
+
+  s_nativeWindow.uID = 0;
+  s_nativeWindow.uWidth = (uint32_t)width;
+  s_nativeWindow.uHeight = (uint32_t)height;
+  const EGLint winAttrs[] = {EGL_RENDER_BUFFER, EGL_BACK_BUFFER, EGL_NONE};
+  ps4Milestone("Piglet: eglCreateWindowSurface %dx%d", width, height);
+  s_surface = eglCreateWindowSurface(s_display, config, &s_nativeWindow, winAttrs);
+  if (s_surface == EGL_NO_SURFACE) {
+    ps4Log("[lime-ps4] eglCreateWindowSurface failed: 0x%x\n", (unsigned)eglGetError());
+    destroyPigletContext();
+    return false;
+  }
+
+  const EGLint ctxAttrs[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+  ps4Milestone("Piglet: eglCreateContext");
+  s_context = eglCreateContext(s_display, config, EGL_NO_CONTEXT, ctxAttrs);
+  if (s_context == EGL_NO_CONTEXT) {
+    ps4Log("[lime-ps4] eglCreateContext failed: 0x%x\n", (unsigned)eglGetError());
+    destroyPigletContext();
+    return false;
+  }
+
+  ps4Milestone("Piglet: eglMakeCurrent");
+  if (!eglMakeCurrent(s_display, s_surface, s_surface, s_context)) {
+    ps4Log("[lime-ps4] eglMakeCurrent failed: 0x%x\n", (unsigned)eglGetError());
+    destroyPigletContext();
+    return false;
+  }
+
+  GLint maxTexSize = 0;
+  glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexSize);
+  ps4Log("[lime-ps4] GL_VENDOR=%s GL_RENDERER=%s GL_VERSION=%s GL_MAX_TEXTURE_SIZE=%d\n",
+         glString(GL_VENDOR), glString(GL_RENDERER), glString(GL_VERSION), (int)maxTexSize);
+  ps4Log("[lime-ps4] GL_EXTENSIONS=%.384s\n", glString(GL_EXTENSIONS));
+
+  if (!OpenGLBindings::Init()) {
+    ps4Log("[lime-ps4] OpenGLBindings::Init failed; destroying Piglet context\n");
+    destroyPigletContext();
+    return false;
+  }
+
+  glViewport(0, 0, width, height);
+  logMemory("after Piglet ready");
+  ps4Milestone("Piglet ready: EGL %d.%d, %dx%d", (int)major, (int)minor, width, height);
+  return true;
 }
 
 // Direct-memory double buffer registered with SceVideoOut, same sequence as
@@ -870,6 +1202,17 @@ public:
   void Close() override { s_running = false; }
 
   void ContextFlip() override {
+    if (s_usePiglet) {
+      if (s_display != EGL_NO_DISPLAY && s_surface != EGL_NO_SURFACE) {
+        if (!s_firstFrameLogged) {
+          s_firstFrameLogged = true;
+          ps4Milestone("first present: Piglet EGL swap %dx%d", w, h);
+        }
+        eglSwapBuffers(s_display, s_surface);
+      }
+      return;
+    }
+
     if (s_video < 0 || s_active < 0 || s_active >= kFrameCount ||
         s_frameBuffers[s_active] == nullptr || m_surface == nullptr) {
       return;
@@ -994,9 +1337,19 @@ public:
     s_active = (s_active + 1) % kFrameCount;
   }
 
-  void ContextMakeCurrent() override {}
+  void ContextMakeCurrent() override {
+    if (s_usePiglet && s_display != EGL_NO_DISPLAY &&
+        s_surface != EGL_NO_SURFACE && s_context != EGL_NO_CONTEXT) {
+      eglMakeCurrent(s_display, s_surface, s_surface, s_context);
+    }
+  }
 
   void SetCairoSurface(void *surface) override {
+    if (s_usePiglet) {
+      ps4Log("[lime-ps4] SetCairoSurface(%p) ignored while Piglet GPU context is active\n", surface);
+      return;
+    }
+
     m_surface = surface;
     m_mappedWidth = -1;
     m_mappedHeight = -1;
@@ -1037,8 +1390,8 @@ public:
   }
 
   void Focus() override {}
-  void *GetHandle() override { return this; }
-  void *GetContext() override { return m_surface; }
+  void *GetHandle() override { return s_usePiglet ? (void *)&s_nativeWindow : (void *)this; }
+  void *GetContext() override { return s_usePiglet ? (void *)s_context : m_surface; }
   int GetDisplay() override { return 0; }
   void GetDisplayMode(DisplayMode *m) override {
     m->width = w;
@@ -1057,10 +1410,15 @@ public:
   void Move(int, int) override {}
   void ReadPixels(ImageBuffer *, Rectangle *) override {}
   void Resize(int width, int height) override {
-    // The Cairo surface is created once at the render resolution; changing the
-    // logical size here would desynchronize Stage/Flixel from the pixel buffer.
-    ps4Log("[lime-ps4] Resize(%d, %d) ignored: Cairo surface keeps %dx%d\n",
-           width, height, w, h);
+    if (s_usePiglet) {
+      glViewport(0, 0, w, h);
+    }
+    if (width != w || height != h) {
+      // Keep the logical size tied to the backing surface (OrbisPglWindow or
+      // Cairo ARGB32 buffer) so Stage/Flixel never drift from the framebuffer.
+      ps4Log("[lime-ps4] Resize(%d, %d) ignored: %s surface keeps %dx%d\n",
+             width, height, s_usePiglet ? "Piglet" : "Cairo", w, h);
+    }
   }
   void SetMinimumSize(int, int) override {}
   void SetMaximumSize(int, int) override {}
@@ -1249,9 +1607,9 @@ private:
     if (s_lastHeartbeatUs == 0) s_lastHeartbeatUs = now;
     if (now - s_lastHeartbeatUs < kHeartbeatIntervalUs) return;
     s_lastHeartbeatUs = now;
-    ps4Milestone("loop: frame %llu, render %dx%d, video %d, buffer %d",
-                 (unsigned long long)s_totalFrames, s_renderWidth, s_renderHeight,
-                 s_video, s_active);
+    ps4Milestone("loop: frame %llu, mode %s, render %dx%d, video %d, buffer %d",
+                 (unsigned long long)s_totalFrames, s_usePiglet ? "piglet" : "cairo",
+                 s_renderWidth, s_renderHeight, s_video, s_active);
   }
 
   void accumulateStats(uint64_t frameUs, uint64_t renderUs, uint64_t now) {
@@ -1306,6 +1664,10 @@ Application *CreateApplication() {
     ps4Log("[lime-ps4] moduleDir failed; skipping system module preload\n");
   ps4Milestone("system modules loaded");
 
+  s_pigletModulesReady = loadPigletModules();
+  ps4Milestone("%s", s_pigletModulesReady ? "piglet+shacc modules ready"
+                                          : "piglet+shacc unavailable; will use Cairo fallback");
+
   // sceUserServiceInitialize takes an optional priority struct; 700 is the
   // default FIFO priority other PS4 homebrew passes (nullptr is not always
   // accepted). Keep it decoupled from scePadInit() so AudioOut fallback can
@@ -1327,12 +1689,25 @@ Application *CreateApplication() {
 
 Window *MakeWindow(Application *app, int w, int h, int flags, const char *) {
   ps4Milestone("make window: requested %dx%d", w, h);
-  resolveRenderSize(w, h);
-  ps4Milestone("window: render resolution %dx%d (output %dx%d)",
-               s_renderWidth, s_renderHeight, kOutputWidth, kOutputHeight);
 
-  if (!createVideoOut()) {
-    ps4Fatal("[lime-ps4] fatal: SceVideoOut initialization failed; exiting before any render work\n");
+  s_usePiglet = false;
+  if (s_pigletModulesReady) {
+    resolveRenderSize(w, h, kMaxPigletWidth, kMaxPigletHeight, 1280, 720);
+    ps4Milestone("window: trying Piglet GPU %dx%d", s_renderWidth, s_renderHeight);
+    if (createPigletContext(s_renderWidth, s_renderHeight)) {
+      s_usePiglet = true;
+    } else {
+      ps4Log("[lime-ps4] Piglet context init failed; falling back to Cairo software rendering\n");
+    }
+  }
+
+  if (!s_usePiglet) {
+    resolveRenderSize(w, h, kOutputWidth, kOutputHeight, kDefaultRenderWidth, kDefaultRenderHeight);
+    ps4Milestone("window: Cairo fallback render resolution %dx%d (output %dx%d)",
+                 s_renderWidth, s_renderHeight, kOutputWidth, kOutputHeight);
+    if (!createVideoOut()) {
+      ps4Fatal("[lime-ps4] fatal: SceVideoOut initialization failed; exiting before any render work\n");
+    }
   }
 
   int32_t splash = sceSystemServiceHideSplashScreen();
@@ -1340,7 +1715,8 @@ Window *MakeWindow(Application *app, int w, int h, int flags, const char *) {
   ps4Milestone("splash hidden (0x%08x)", (uint32_t)splash);
 
   PS4Window *window = new PS4Window(app, s_renderWidth, s_renderHeight, flags);
-  ps4Milestone("window created: %dx%d", s_renderWidth, s_renderHeight);
+  ps4Milestone("window created: %dx%d (%s)", s_renderWidth, s_renderHeight,
+               s_usePiglet ? "piglet" : "cairo");
   return window;
 }
 }
