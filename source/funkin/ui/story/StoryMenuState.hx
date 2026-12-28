@@ -543,6 +543,8 @@ class StoryMenuState extends MusicBeatState
 
   function funnyMusicThing():Void
   {
+    if (FlxG.sound.music == null) return;
+
     if (currentDifficultyId == 'nightmare')
     {
       FlxG.sound.music.fadeOut(FADE_OUT_TIME, 0.0);

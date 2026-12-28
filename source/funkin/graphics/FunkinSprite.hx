@@ -788,6 +788,11 @@ class FunkinSprite extends FlxAnimate
 
   override function checkRenderTexture():Bool
   {
+    if (openfl.Lib.current == null || openfl.Lib.current.stage == null || openfl.Lib.current.stage.context3D == null)
+    {
+      return false;
+    }
+
     // Forcefully enable render texture when we have filters.
     if (filters != null && filters.length > 0) return true;
 

@@ -384,7 +384,7 @@ class TitleState extends MusicBeatState
       restartTrack: true
     });
 
-    FlxG.sound.music.fadeIn(4.0, 0.0, 1.0);
+    if (FlxG.sound.music != null) FlxG.sound.music.fadeIn(4.0, 0.0, 1.0);
 
     FlxG.camera.flash(FlxColor.WHITE, 1);
     FunkinSound.playOnce(Paths.sound('confirmMenu'), 0.7);

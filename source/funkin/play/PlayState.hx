@@ -1169,7 +1169,7 @@ class PlayState extends MusicBeatSubState
       // The previous method where it "guessed" the song position based on the elapsed time had some flaws
       // Sometimes the songPosition would exceed the music length causing issues in other places
       // And it was frame dependent which we don't like!!
-      if (FlxG.sound.music.playing)
+      if (FlxG.sound.music != null && FlxG.sound.music.playing)
       {
         final audioDiff:Float = Math.round(Math.abs(FlxG.sound.music.time - (Conductor.instance.songPosition - Conductor.instance.combinedOffset)));
         if (audioDiff <= CONDUCTOR_DRIFT_THRESHOLD)

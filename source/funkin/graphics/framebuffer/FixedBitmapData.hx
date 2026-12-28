@@ -33,7 +33,7 @@ class FixedBitmapData extends BitmapData
    */
   public static function create(width:Int, height:Int, useGPU:Bool = true):FixedBitmapData
   {
-    if (useGPU)
+    if (useGPU && Lib.current != null && Lib.current.stage != null && Lib.current.stage.context3D != null)
     {
       var texture:TextureBase = _createTexture(width, height);
       return fromTexture(texture);

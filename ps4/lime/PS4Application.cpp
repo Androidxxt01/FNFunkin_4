@@ -1087,10 +1087,16 @@ public:
 
   bool Update() override {
     const uint64_t start = sceKernelGetProcessTime();
+    double deltaMs = frameUsec / 1000.0;
+    if (lastUpdateUsec != 0 && start > lastUpdateUsec) {
+      deltaMs = (double)(start - lastUpdateUsec) / 1000.0;
+      if (deltaMs > 250.0) deltaMs = 250.0;
+    }
+    lastUpdateUsec = start;
 
     ApplicationEvent app{};
     app.type = UPDATE;
-    app.deltaTime = frameUsec / 1000000.0;
+    app.deltaTime = deltaMs;
     ApplicationEvent::Dispatch(&app);
     pollPad();
 
@@ -1172,6 +1178,7 @@ private:
   }
 
   uint64_t frameUsec = 16667;
+  uint64_t lastUpdateUsec = 0;
 };
 
 Application *CreateApplication() {
