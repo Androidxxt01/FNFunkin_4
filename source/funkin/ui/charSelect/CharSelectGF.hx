@@ -56,6 +56,12 @@ class CharSelectGF extends FunkinSprite implements IBPMSyncedScriptedClass
     {
       var music = FlxG.sound.music;
       if (music == null || !music.playing || music.length <= 0) return;
+      @:privateAccess
+      {
+        var src = analyzer.audioSource;
+        var buf = src != null ? src.buffer : null;
+        if (buf == null || buf.data == null || buf.data.length <= 0 || buf.bitsPerSample <= 0) return;
+      }
       try
       {
         analyzerLevelsCache = analyzer.getLevels(analyzerLevelsCache);

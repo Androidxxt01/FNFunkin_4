@@ -788,6 +788,11 @@ class FunkinSprite extends FlxAnimate
 
   override function checkRenderTexture():Bool
   {
+    #if ps4
+    // PS4 Piglet (GLES2): avoid offscreen RenderTexture + FunkinFilterRenderer
+    // multi-pass FBO ping-pongs (e.g. DropShadowFilter on CharSelect icons).
+    return false;
+    #else
     if (openfl.Lib.current == null || openfl.Lib.current.stage == null || openfl.Lib.current.stage.context3D == null)
     {
       return false;
@@ -797,6 +802,7 @@ class FunkinSprite extends FlxAnimate
     if (filters != null && filters.length > 0) return true;
 
     return super.checkRenderTexture();
+    #end
   }
 
   function set_filters(value:Null<Array<BitmapFilter>>):Null<Array<BitmapFilter>>

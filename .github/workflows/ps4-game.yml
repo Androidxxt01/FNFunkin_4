@@ -272,7 +272,7 @@ jobs:
           : > "$build_log"
           rm -f "$error_flag"
 
-          setsid haxelib run lime build ps4 -debug -verbose -nocffi > "$build_log" 2>&1 &
+          setsid haxelib run lime build ps4 -debug -verbose > "$build_log" 2>&1 &
           build_pid=$!
           build_pgid="$(ps -o pgid= -p "$build_pid" | tr -d '[:space:]')"
           if [ "$build_pgid" != "$build_pid" ]; then

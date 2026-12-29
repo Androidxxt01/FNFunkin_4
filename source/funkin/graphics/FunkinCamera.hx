@@ -116,6 +116,7 @@ class FunkinCamera extends FlxCamera
     _backgroundFrame = new FlxFrame(new FlxGraphic('', null));
     _backgroundFrame.frame = new FlxRect();
 
+    #if !ps4
     if (Lib.current != null && Lib.current.stage != null && Lib.current.stage.context3D != null)
     {
       _blendShader = new RuntimeCustomBlendShader();
@@ -126,6 +127,7 @@ class FunkinCamera extends FlxCamera
       _cameraMatrix = new FlxMatrix();
       _cameraTexture = FixedBitmapData.create(this.width, this.height);
     }
+    #end
 
     crossCameraBlending = false;
   }
@@ -133,6 +135,16 @@ class FunkinCamera extends FlxCamera
   override function drawPixels(?frame:FlxFrame, ?pixels:BitmapData, matrix:FlxMatrix, ?transform:ColorTransform, ?blend:BlendMode, ?smoothing:Bool = false,
       ?shader:FlxShader):Void
   {
+    #if ps4
+    // PS4 Piglet (GLES2) lacks KHR_blend_equation_advanced, and the 3-FBO
+    // RuntimeCustomBlendShader path hangs the GPU/main thread (e.g. Nene's
+    // HARDLIGHT blush in CharSelect). Render directly with NORMAL blend.
+    if (blend != null && (KHR_BLEND_MODES.contains(blend) || SHADER_REQUIRED_BLEND_MODES.contains(blend)))
+    {
+      blend = NORMAL;
+    }
+    super.drawPixels(frame, pixels, matrix, transform, blend, smoothing, shader);
+    #else
     var blendShader = _blendShader;
     var blendRenderTexture = _blendRenderTexture;
     var backgroundRenderTexture = _backgroundRenderTexture;
@@ -229,6 +241,7 @@ class FunkinCamera extends FlxCamera
     {
       super.drawPixels(frame, pixels, matrix, transform, blend, smoothing, shader);
     }
+    #end
   }
 
   override function startQuadBatch(graphic:FlxGraphic, colored:Bool, hasColorOffsets:Bool = false, ?blend:BlendMode, smooth:Bool = false,
