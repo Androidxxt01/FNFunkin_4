@@ -113,7 +113,7 @@ jobs:
             ${{ runner.temp }}/haxelib
             ${{ runner.temp }}/hxcpp
             ${{ runner.temp }}/ps4-deps
-          key: ps4-deps-${{ env.HXCPP_COMMIT }}-${{ hashFiles('hmm.json', 'ps4/haxe/toolchain/ps4-toolchain.xml', 'ps4/openfl/**') }}
+          key: ps4-deps-${{ env.HXCPP_COMMIT }}-${{ hashFiles('hmm.json', 'ps4/haxe/toolchain/ps4-toolchain.xml', 'ps4/haxe/patch_hxcpp.py', 'ps4/openfl/**') }}
 
       - name: Configure haxelib and fetch pinned hxcpp
         if: steps.cache-ps4-deps.outputs.cache-hit != 'true'
@@ -125,6 +125,9 @@ jobs:
           git remote add origin https://github.com/FunkinCrew/hxcpp.git
           git fetch --depth 1 origin "$HXCPP_COMMIT"
           git checkout --detach FETCH_HEAD
+
+          # Fix double ExitGCFreeZone() crash on file_write errors.
+          python3 "$GITHUB_WORKSPACE/ps4/haxe/patch_hxcpp.py" "$RUNNER_TEMP/hxcpp"
 
           # Add the PS4 toolchain definition without modifying the pinned tree.
           cp "$GITHUB_WORKSPACE/ps4/haxe/toolchain/ps4-toolchain.xml" toolchain/

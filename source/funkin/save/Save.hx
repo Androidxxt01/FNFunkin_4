@@ -781,11 +781,13 @@ class Save implements ConsoleClass
             trace('[SAVE] No legacy save data found.');
             var gameSave:Save = new Save();
             FlxG.save.mergeData(gameSave.data, true);
+            Save.system.syncPlatformStorage();
             return gameSave;
           case Some(legacySaveData):
             trace('[SAVE] Found legacy save data, converting...');
             var gameSave = SaveDataMigrator.migrateFromLegacy(legacySaveData);
             FlxG.save.mergeData(gameSave.data, true);
+            Save.system.syncPlatformStorage();
             return gameSave;
         }
       case ERROR(_): // DEPRECATED: Unused
@@ -798,6 +800,7 @@ class Save implements ConsoleClass
         trace('[SAVE] Loaded existing save data in slot ${slot}.');
         var gameSave = SaveDataMigrator.migrate(FlxG.save.data);
         FlxG.save.mergeData(gameSave.data, true);
+        Save.system.syncPlatformStorage();
         return gameSave;
     }
   }

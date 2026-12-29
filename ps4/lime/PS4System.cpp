@@ -88,16 +88,20 @@ void Mutex::Lock()const{if(mutex)pthread_mutex_lock((pthread_mutex_t*)mutex);}
 bool Mutex::TryLock()const{return mutex&&pthread_mutex_trylock((pthread_mutex_t*)mutex)==0;}
 void Mutex::Unlock()const{if(mutex)pthread_mutex_unlock((pthread_mutex_t*)mutex);}
 
+const char *PS4GetStorageDirectory();
+void PS4SyncSaveData();
+
 char *System::GetDeviceModel(){return strdup("PlayStation 4");} char *System::GetDeviceVendor(){return strdup("Sony");}
 char *System::GetPlatformLabel(){return strdup("PlayStation 4");} char *System::GetPlatformName(){return strdup("ps4");} char *System::GetPlatformVersion(){return strdup("1");}
 bool System::GetAllowScreenTimeout(){return false;} bool System::SetAllowScreenTimeout(bool allow){return allow;}
-char *System::GetDirectory(SystemDirectory t,const char*,const char*){return strdup(t==APPLICATION?"/app0/":"/data/funkin/");}
+char *System::GetDirectory(SystemDirectory t,const char*,const char*){return strdup(t==APPLICATION?"/app0/":PS4GetStorageDirectory());}
 int System::GetNumDisplays(){return 1;}
 void *System::GetDisplay(int id){if(id>0)return alloc_null();value d=alloc_empty_object();alloc_field(d,val_id("name"),alloc_string("PS4"));alloc_field(d,val_id("bounds"),Rectangle(0,0,1920,1080).Value());alloc_field(d,val_id("safeArea"),Rectangle(0,0,1920,1080).Value());alloc_field(d,val_id("dpi"),alloc_float(96));alloc_field(d,val_id("orientation"),alloc_int(0));DisplayMode m(1920,1080,RGBA32,60);alloc_field(d,val_id("currentMode"),(value)m.Value());value modes=alloc_array(1);val_array_set_i(modes,0,(value)m.Value());alloc_field(d,val_id("supportedModes"),modes);return d;}
 int System::GetFirstGyroscopeSensorId(){return -1;} int System::GetFirstAccelerometerSensorId(){return -1;}
 double System::GetTimer(){return (double)sceKernelGetProcessTime()*1000.0;}
 SystemTheme System::GetTheme(){return UNKNOWN;} void System::OpenFile(const char*){} void System::OpenURL(const char*,const char*){}
-const char *System::GetHint(const char*){return nullptr;} void System::SetHint(const char*,const char*){}
+const char *System::GetHint(const char*){return nullptr;}
+void System::SetHint(const char *name,const char *){if(name&&strcmp(name,"ps4_sync_save")==0)PS4SyncSaveData();}
 void System::GCEnterBlocking(){gc_enter_blocking();} void System::GCExitBlocking(){gc_exit_blocking();} void System::GCTryEnterBlocking(){gc_try_blocking();} void System::GCTryExitBlocking(){gc_try_unblocking();}
 
 char *Clipboard::GetText(){return nullptr;} bool Clipboard::HasText(){return false;} bool Clipboard::SetText(const char*){return false;}

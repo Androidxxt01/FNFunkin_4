@@ -19,6 +19,17 @@ class SaveSystem
   public function flush():Void
   {
     FlxG.save.flush();
+    syncPlatformStorage();
+  }
+
+  /**
+   * Commits mounted platform save storage (PS4 SaveData PFS) to persistent disk.
+   */
+  public function syncPlatformStorage():Void
+  {
+    #if ps4
+    lime.system.System.setHint("ps4_sync_save", "1");
+    #end
   }
 
   public function clearSlot(slot:Int):Save

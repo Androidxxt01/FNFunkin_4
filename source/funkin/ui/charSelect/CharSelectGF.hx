@@ -50,16 +50,30 @@ class CharSelectGF extends FunkinSprite implements IBPMSyncedScriptedClass
 
   function drawFFT()
   {
-    if (enableVisualizer && analyzer != null)
+    var curAnim = anim != null ? anim.curAnim : null;
+    var tl = this.timeline;
+    if (enableVisualizer && analyzer != null && curAnim != null && tl != null)
     {
-      analyzerLevelsCache = analyzer.getLevels(analyzerLevelsCache);
-      var frame:Null<animate.internal.Frame> = this.timeline.getLayer("VIZ_bars")?.getFrameAtIndex(anim.curAnim.curFrame) ?? null;
+      var music = FlxG.sound.music;
+      if (music == null || !music.playing || music.length <= 0) return;
+      try
+      {
+        analyzerLevelsCache = analyzer.getLevels(analyzerLevelsCache);
+      }
+      catch (e:Dynamic)
+      {
+        return;
+      }
+      if (analyzerLevelsCache == null) return;
+      var frame:Null<animate.internal.Frame> = tl.getLayer("VIZ_bars")?.getFrameAtIndex(curAnim.curFrame) ?? null;
       var elements:Array<animate.internal.elements.Element> = frame?.elements ?? [];
-      var len:Int = cast Math.min(elements.length, 7);
+      var len:Int = cast Math.min(Math.min(elements.length, 7), analyzerLevelsCache.length);
 
       for (i in 0...len)
       {
-        var animFrame:Int = (FlxG.sound.volume == 0 || FlxG.sound.muted) ? 0 : Math.round(analyzerLevelsCache[i].value * 12);
+        var bar = analyzerLevelsCache[i];
+        if (bar == null) continue;
+        var animFrame:Int = (FlxG.sound.volume == 0 || FlxG.sound.muted) ? 0 : Math.round(bar.value * 12);
 
         #if sys
         // Web version scales with the Flixel volume level.
@@ -72,7 +86,10 @@ class CharSelectGF extends FunkinSprite implements IBPMSyncedScriptedClass
 
         animFrame = Std.int(Math.abs(animFrame - 12)); // shitty dumbass flip, cuz dave got da shit backwards lol!
 
-        var convertedSymbol = elements[i].toSymbolInstance();
+        var element = elements[i];
+        if (element == null) continue;
+        var convertedSymbol = element.toSymbolInstance();
+        if (convertedSymbol == null) continue;
         convertedSymbol.firstFrame = animFrame;
 
         elements[i] = convertedSymbol;

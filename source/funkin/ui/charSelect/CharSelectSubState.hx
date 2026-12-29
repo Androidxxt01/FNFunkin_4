@@ -356,8 +356,10 @@ class CharSelectSubState extends MusicBeatSubState
 
     FlxG.camera.follow(camFollow, LOCKON);
 
+    #if !ps4
     var fadeShaderFilter:ShaderFilter = new ShaderFilter(fadeShader);
     FlxG.camera.filters = [fadeShaderFilter];
+    #end
 
     Conductor.stepHit.add(spamOnStep);
     // FlxG.debugger.track(temp, "tempBG");
@@ -389,6 +391,7 @@ class CharSelectSubState extends MusicBeatSubState
 
     camFollow.screenCenter();
     camFollow.y -= 150;
+    #if !ps4
     FlxG.camera.filtersEnabled = true;
     fadeShader.fade(0.0, 1.0, 0.8, {
       ease: FlxEase.quadOut,
@@ -397,6 +400,7 @@ class CharSelectSubState extends MusicBeatSubState
         FlxG.camera.filtersEnabled = false;
       }
     });
+    #end
     FlxTween.tween(camFollow, {y: camFollow.y + 150}, 1.5, {
       ease: FlxEase.expoOut,
       onComplete: function(_)
@@ -406,17 +410,29 @@ class CharSelectSubState extends MusicBeatSubState
       }
     });
 
-    var blackScreen = new FunkinSprite().makeSolidColor(FlxG.width * 2, FlxG.height * 2, 0xFF000000);
-    blackScreen.x = -(FlxG.width * 0.5);
-    blackScreen.y = -(FlxG.height * 0.5);
-    add(blackScreen);
-
     introSound = new FunkinSound();
     introSound.loadEmbedded(Paths.sound('CS_Lights'));
     introSound.volume = 0;
 
     FlxG.sound.defaultSoundGroup.add(introSound);
     FlxG.sound.list.add(introSound);
+
+    #if NO_FEATURE_VIDEO_PLAYBACK
+    if (!Save.instance.oldChar.value)
+    {
+      camera.flash();
+
+      introSound.volume = 1;
+      introSound.play(true);
+    }
+    checkNewChar();
+
+    Save.instance.oldChar.value = true;
+    #else
+    var blackScreen = new FunkinSprite().makeSolidColor(FlxG.width * 2, FlxG.height * 2, 0xFF000000);
+    blackScreen.x = -(FlxG.width * 0.5);
+    blackScreen.y = -(FlxG.height * 0.5);
+    add(blackScreen);
 
     openSubState(new IntroSubState());
 
@@ -434,6 +450,7 @@ class CharSelectSubState extends MusicBeatSubState
 
       Save.instance.oldChar.value = true;
     });
+    #end
   }
 
   override public function destroy():Void
@@ -464,13 +481,21 @@ class CharSelectSubState extends MusicBeatSubState
           allowInput = true;
 
           @:privateAccess
-          gfChill.analyzer = new SpectralAnalyzer(FlxG.sound.music._channel.__audioSource, 7, 0.1);
-          #if sys
-          // On native it uses FFT stuff that isn't as optimized as the direct browser stuff we use on HTML5
-          // So we want to manually change it!
-          @:privateAccess
-          gfChill.analyzer.fftN = 512;
-          #end
+          {
+            var music = FlxG.sound.music;
+            var channel = music != null ? music._channel : null;
+            var audioSource = channel != null ? channel.__audioSource : null;
+            if (audioSource != null)
+            {
+              var analyzer = new SpectralAnalyzer(audioSource, 7, 0.1);
+              #if sys
+              // On native it uses FFT stuff that isn't as optimized as the direct browser stuff we use on HTML5
+              // So we want to manually change it!
+              analyzer.fftN = 512;
+              #end
+              gfChill.analyzer = analyzer;
+            }
+          }
         }
       });
     }
@@ -621,13 +646,21 @@ class CharSelectSubState extends MusicBeatSubState
               allowInput = true;
 
               @:privateAccess
-              gfChill.analyzer = new SpectralAnalyzer(FlxG.sound.music._channel.__audioSource, 7, 0.1);
-              #if sys
-              // On native it uses FFT stuff that isn't as optimized as the direct browser stuff we use on HTML5
-              // So we want to manually change it!
-              @:privateAccess
-              gfChill.analyzer.fftN = 512;
-              #end
+              {
+                var music = FlxG.sound.music;
+                var channel = music != null ? music._channel : null;
+                var audioSource = channel != null ? channel.__audioSource : null;
+                if (audioSource != null)
+                {
+                  var analyzer = new SpectralAnalyzer(audioSource, 7, 0.1);
+                  #if sys
+                  // On native it uses FFT stuff that isn't as optimized as the direct browser stuff we use on HTML5
+                  // So we want to manually change it!
+                  analyzer.fftN = 512;
+                  #end
+                  gfChill.analyzer = analyzer;
+                }
+              }
             }
           });
         }
@@ -702,8 +735,10 @@ class CharSelectSubState extends MusicBeatSubState
     FlxTween.cancelTweensOf(camFollow);
 
     FlxTween.tween(transitionGradient, {y: -150}, 0.8, {ease: FlxEase.backIn});
+    #if !ps4
     FlxG.camera.filtersEnabled = true;
     fadeShader.fade(1.0, 0, 0.8, {ease: FlxEase.quadIn});
+    #end
     FlxTween.tween(camFollow, {y: camFollow.y - 150}, 0.8, {
       ease: FlxEase.backIn,
       onComplete: function(_)

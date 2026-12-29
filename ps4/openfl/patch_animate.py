@@ -16,6 +16,9 @@ FLXANIMATE_OLD_CHECK = (
 )
 FLXANIMATE_NEW_CHECK = (
     "\t\t#else\n"
+    "\t\t#if ps4\n"
+    "\t\treturn false;\n"
+    "\t\t#end\n"
     "\t\tif (FlxG.renderBlit || FlxG.stage == null || FlxG.stage.context3D == null)\n"
     "\t\t\treturn false;\n"
     "\t\treturn isAnimate && useRenderTexture && (alpha != 1 || shader != null || (blend != null && blend != NORMAL));\n"
@@ -48,6 +51,9 @@ FILTER_OLD_MASK = (
 FILTER_NEW_MASK = (
     "\tpublic static function maskFrame(frame:Frame, currentFrame:Int, layer:Layer):Null<AtlasInstance>\n"
     "\t{\n"
+    "\t\t#if ps4\n"
+    "\t\treturn null;\n"
+    "\t\t#end\n"
     "\t\tif (FlxG.renderBlit || FlxG.stage == null || FlxG.stage.context3D == null)\n"
     "\t\t\treturn null;\n"
     "\t\tvar masker = layer.parentLayer;\n"
@@ -102,6 +108,12 @@ FILTER_NEW_BAKE = (
     "\tpublic static function bakeFilters(movieclip:MovieClipInstance, frameIndex:Int, filters:Array<BitmapFilter>, scale:FlxPoint,\n"
     "\t\t\tquality:FilterQuality = MEDIUM):AtlasInstance\n"
     "\t{\n"
+    "\t\t#if ps4\n"
+    "\t\t// On PS4 Piglet (GLES2), FilterRenderer's multi-pass FBO blur + glReadPixels\n"
+    "\t\t// stalls/freezes when baking movieclip blur filters (e.g. Nene blush in CharSelect).\n"
+    "\t\t// Returning null lets MovieClipInstance render its timeline directly.\n"
+    "\t\treturn null;\n"
+    "\t\t#end\n"
     "\t\tif (FlxG.renderBlit || FlxG.stage == null || FlxG.stage.context3D == null)\n"
     "\t\t{\n"
     "\t\t\tvar b = movieclip.getBounds(frameIndex, null, null, false);\n"
@@ -127,6 +139,9 @@ FILTER_OLD_APPLY = (
 FILTER_NEW_APPLY = (
     "\tpublic static function applyFilter(?target:BitmapData, bitmap:BitmapData, filters:Array<BitmapFilter>, ?point:Point):BitmapData\n"
     "\t{\n"
+    "\t\t#if ps4\n"
+    "\t\treturn bitmap;\n"
+    "\t\t#end\n"
     "\t\tif (FlxG.renderBlit || FlxG.stage == null || FlxG.stage.context3D == null)\n"
     "\t\t\treturn bitmap;\n"
     "\t\tif (target == null)\n"
@@ -140,9 +155,35 @@ FILTER_OLD_SHADER = (
 FILTER_NEW_SHADER = (
     "\tpublic static function renderWithShader(target:BitmapData, bitmap:BitmapData, shader:Shader):Void @:privateAccess\n"
     "\t{\n"
+    "\t\t#if ps4\n"
+    "\t\treturn;\n"
+    "\t\t#end\n"
     "\t\tif (FlxG.renderBlit || FlxG.stage == null || FlxG.stage.context3D == null)\n"
     "\t\t\treturn;\n"
     "\t\tvar renderer = FilterRenderer.renderer;\n"
+)
+
+MOVIECLIP_OLD_BAKE = (
+    "\tfunction _bakeFilters(?filters:Array<BitmapFilter>, frameIndex:Int):Void\n"
+    "\t{\n"
+    "\t\tif (filters == null || filters.length <= 0)\n"
+    "\t\t{\n"
+    "\t\t\t_dirty = false;\n"
+    "\t\t\treturn;\n"
+    "\t\t}\n"
+)
+MOVIECLIP_NEW_BAKE = (
+    "\tfunction _bakeFilters(?filters:Array<BitmapFilter>, frameIndex:Int):Void\n"
+    "\t{\n"
+    "\t\t#if ps4\n"
+    "\t\t_dirty = false;\n"
+    "\t\treturn;\n"
+    "\t\t#end\n"
+    "\t\tif (filters == null || filters.length <= 0)\n"
+    "\t\t{\n"
+    "\t\t\t_dirty = false;\n"
+    "\t\t\treturn;\n"
+    "\t\t}\n"
 )
 
 
@@ -183,12 +224,19 @@ def main() -> int:
         p for p in root.glob("**/FilterRenderer.hx")
         if p.parts[-3:] == ("animate", "internal", "FilterRenderer.hx")
     ]
+    movieclip_targets = [
+        p for p in root.glob("**/MovieClipInstance.hx")
+        if p.parts[-4:] == ("animate", "internal", "elements", "MovieClipInstance.hx")
+    ]
 
     if not flx_targets:
         print("animate/FlxAnimate.hx not found", file=sys.stderr)
         return 1
     if not filter_targets:
         print("animate/internal/FilterRenderer.hx not found", file=sys.stderr)
+        return 1
+    if not movieclip_targets:
+        print("animate/internal/elements/MovieClipInstance.hx not found", file=sys.stderr)
         return 1
 
     ok = True
@@ -204,6 +252,10 @@ def main() -> int:
             (FILTER_OLD_BAKE, FILTER_NEW_BAKE),
             (FILTER_OLD_APPLY, FILTER_NEW_APPLY),
             (FILTER_OLD_SHADER, FILTER_NEW_SHADER),
+        ])
+    for p in movieclip_targets:
+        ok &= apply_replacements(p, [
+            (MOVIECLIP_OLD_BAKE, MOVIECLIP_NEW_BAKE),
         ])
 
     return 0 if ok else 1

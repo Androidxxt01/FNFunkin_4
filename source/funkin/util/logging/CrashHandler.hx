@@ -122,9 +122,10 @@ class CrashHandler
 
   static function logErrorMessage(message:String, critical:Bool = false):Void
   {
-    FileUtil.createDirIfNotExists(LOG_FOLDER);
+    final logDir:String = #if ps4 (lime.system.System.applicationStorageDirectory + 'logs') #else LOG_FOLDER #end;
+    FileUtil.createDirIfNotExists(logDir);
 
-    sys.io.File.saveContent('$LOG_FOLDER/crash${critical ? '-critical' : ''}-${DateUtil.generateTimestamp()}.log', buildCrashReport(message));
+    sys.io.File.saveContent('$logDir/crash${critical ? '-critical' : ''}-${DateUtil.generateTimestamp()}.log', buildCrashReport(message));
   }
   #end
 

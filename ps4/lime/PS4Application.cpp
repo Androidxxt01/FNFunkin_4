@@ -31,12 +31,15 @@
 #include <orbis/Pad.h>
 #include <orbis/VideoOut.h>
 #include <orbis/Pigletv2VSH.h>
+#include <orbis/_types/save_data.h>
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <cairo.h>
 
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <cstdarg>
 #include <cstddef>
@@ -56,6 +59,8 @@ public:
 };
 
 bool PS4IsInBackground();
+const char *PS4GetStorageDirectory();
+void PS4SyncSaveData();
 
 static constexpr int kOutputWidth = 1280;
 static constexpr int kOutputHeight = 720;
@@ -68,6 +73,8 @@ static constexpr int kMaxPigletHeight = 1080;
 static const char *const kBundledPigletDir = "/app0/sce_module";
 static const char *const kUserPigletDir = "/data/self/system/common/lib";
 static const char *const kForceCairoMarker = "/data/funkin/force_cairo";
+static const char *const kSaveDirName = "FNFDATA01";
+static constexpr uint64_t kSaveBlocks = 256; // 256 * 32 KiB = 8 MiB (>= MIN2 96)
 static constexpr uint64_t kStatsIntervalUs = 2000000;   // average every 2 s
 static constexpr uint64_t kHeartbeatIntervalUs = 1000000; // milestone every 1 s
 static constexpr uint64_t kFlipTimeoutUs = 5000000;     // give up waiting for a flip after 5 s
@@ -86,6 +93,24 @@ static EGLDisplay s_display = EGL_NO_DISPLAY;
 static EGLSurface s_surface = EGL_NO_SURFACE;
 static EGLContext s_context = EGL_NO_CONTEXT;
 static OrbisPglWindow s_nativeWindow{};
+
+typedef int32_t (*FnSaveDataInit3)(int32_t);
+typedef int32_t (*FnSaveDataMount2)(const OrbisSaveDataMount2 *, OrbisSaveDataMountResult *);
+typedef int32_t (*FnSaveDataUmount)(const OrbisSaveDataMountPoint *);
+typedef int32_t (*FnSaveDataTerminate)(void);
+
+static int32_t s_saveDataModule = -1;
+static int32_t s_saveUserId = -1;
+static FnSaveDataInit3 s_fnSaveDataInit3 = nullptr;
+static FnSaveDataMount2 s_fnSaveDataMount2 = nullptr;
+static FnSaveDataUmount s_fnSaveDataUmount = nullptr;
+static FnSaveDataTerminate s_fnSaveDataTerminate = nullptr;
+static bool s_saveMounted = false;
+static OrbisSaveDataMountPoint s_saveMountPoint{};
+// 3 levels beneath the persistent root so FlxSharedObject's
+// Path.normalize('$directory/../../../$localPath') lands inside the mounted
+// save root instead of escaping to the ephemeral per-launch sandbox root.
+static char s_storageDir[256] = "/data/funkin/storage/FunkinCrew/Funkin/";
 
 int32_t PS4GetPigletModuleHandle() {
   return s_piglet;
@@ -656,12 +681,15 @@ __attribute__((constructor(101))) static void ps4InstallSignalHandlersEarly() {
 // own app id through sceSystemServiceKillApp instead; LoadExec("exit") is only
 // the fallback when the kill is refused. The shell closes the app
 // asynchronously, so stay parked and never reach libkernel_sys's _exit stub.
+static void ps4UnmountSaveData();
+
 [[noreturn]] static void ps4ExitCleanly(int status) {
   static int exiting = 0;
   if (__atomic_exchange_n(&exiting, 1, __ATOMIC_ACQ_REL) != 0) {
     // Re-entered from within the teardown path: park instead of trapping.
     for (;;) sceKernelUsleep(1000000u);
   }
+  ps4UnmountSaveData();
   const Ps4ExitRequest exit = ps4RequestAppExit();
   if (exit.appId > 0) {
     ps4Log("[lime-ps4] exit(%d): sceSystemServiceKillApp(appId=0x%08x, how=-1) -> 0x%08x\n",
@@ -741,6 +769,182 @@ static void loadSystemModules(const char *dir, bool fallbackVideoOut, bool fallb
   if (fallbackVideoOut) loadModuleByName(dir, "libSceVideoOut");
   if (fallbackNet) loadModuleByName(dir, "libSceNet");
   if (fallbackAudioOut) loadModuleByName(dir, "libSceAudioOut");
+}
+
+static void ps4MakeDir(const char *path) {
+  if (mkdir(path, 0777) != 0 && errno != EEXIST) {
+    ps4Log("[lime-ps4] mkdir(\"%s\") failed: errno %d\n", path, errno);
+  }
+}
+
+static bool ps4ProbeWritableDir(const char *dir) {
+  char probe[320];
+  int n = snprintf(probe, sizeof(probe), "%s/.fnf_write_probe", dir);
+  if (n <= 0 || (size_t)n >= sizeof(probe)) return false;
+  int fd = open(probe, O_CREAT | O_WRONLY | O_TRUNC, 0666);
+  if (fd < 0) {
+    ps4Log("[lime-ps4] write probe open(\"%s\") failed: errno %d\n", probe, errno);
+    return false;
+  }
+  const char tag[2] = {'O', 'K'};
+  ssize_t wr = write(fd, tag, sizeof(tag));
+  int wrErrno = errno;
+  close(fd);
+  unlink(probe);
+  if (wr != (ssize_t)sizeof(tag)) {
+    ps4Log("[lime-ps4] write probe write(\"%s\") failed: wr=%lld errno=%d\n",
+           probe, (long long)wr, wrErrno);
+    return false;
+  }
+  return true;
+}
+
+static void ps4PrepareStorageTree(const char *root) {
+  char buf[288];
+  ps4MakeDir(root);
+  if (snprintf(buf, sizeof(buf), "%s/FunkinCrew", root) < (int)sizeof(buf)) ps4MakeDir(buf);
+  if (snprintf(buf, sizeof(buf), "%s/storage", root) < (int)sizeof(buf)) ps4MakeDir(buf);
+  if (snprintf(buf, sizeof(buf), "%s/storage/FunkinCrew", root) < (int)sizeof(buf)) ps4MakeDir(buf);
+  if (snprintf(buf, sizeof(buf), "%s/storage/FunkinCrew/Funkin", root) < (int)sizeof(buf)) ps4MakeDir(buf);
+  if (snprintf(buf, sizeof(buf), "%s/storage/FunkinCrew/Funkin/logs", root) < (int)sizeof(buf)) ps4MakeDir(buf);
+}
+
+static bool ps4MountSaveData(bool quiet) {
+  if (s_saveMounted) return true;
+  if (!s_fnSaveDataMount2 || s_saveUserId < 0) return false;
+
+  OrbisSaveDataDirName dirName{};
+  strncpy(dirName.data, kSaveDirName, sizeof(dirName.data) - 1);
+
+  static const uint32_t kMountModes[] = {
+    ORBIS_SAVE_DATA_MOUNT_MODE_RDWR | ORBIS_SAVE_DATA_MOUNT_MODE_CREATE2 | ORBIS_SAVE_DATA_MOUNT_MODE_DESTRUCT_OFF,
+    ORBIS_SAVE_DATA_MOUNT_MODE_RDWR | ORBIS_SAVE_DATA_MOUNT_MODE_CREATE2,
+    ORBIS_SAVE_DATA_MOUNT_MODE_RDWR | ORBIS_SAVE_DATA_MOUNT_MODE_CREATE,
+    ORBIS_SAVE_DATA_MOUNT_MODE_RDWR,
+  };
+
+  OrbisSaveDataMountResult res{};
+  int32_t rc = -1;
+  uint32_t usedMode = 0;
+  for (uint32_t mode : kMountModes) {
+    OrbisSaveDataMount2 req{};
+    req.userId = s_saveUserId;
+    req.dirName = &dirName;
+    req.blocks = kSaveBlocks;
+    req.mountMode = mode;
+    memset(&res, 0, sizeof(res));
+    rc = s_fnSaveDataMount2(&req, &res);
+    usedMode = mode;
+    if (rc == 0 && res.mountPathName[0] == '/') break;
+    // 0x809F0003 = already mounted, 0x809F0007 = exists (for CREATE), 0x809F0008 = not found
+    if (!quiet) {
+      ps4Log("[lime-ps4] sceSaveDataMount2(mode=0x%x) -> 0x%08x\n",
+             (unsigned)mode, (uint32_t)rc);
+    }
+  }
+
+  if (rc != 0 || res.mountPathName[0] != '/') {
+    return false;
+  }
+
+  memset(&s_saveMountPoint, 0, sizeof(s_saveMountPoint));
+  strncpy(s_saveMountPoint.data, res.mountPathName, sizeof(s_saveMountPoint.data) - 1);
+  s_saveMounted = true;
+
+  ps4PrepareStorageTree(s_saveMountPoint.data);
+  snprintf(s_storageDir, sizeof(s_storageDir), "%s/storage/FunkinCrew/Funkin/", s_saveMountPoint.data);
+
+  if (!quiet) {
+    ps4Log("[lime-ps4] SaveData mounted at %s (mode=0x%x) -> storage=%s\n",
+           s_saveMountPoint.data, (unsigned)usedMode, s_storageDir);
+  }
+  return true;
+}
+
+static void ps4UnmountSaveData() {
+  if (!s_saveMounted || !s_fnSaveDataUmount) return;
+  int32_t rc = s_fnSaveDataUmount(&s_saveMountPoint);
+  s_saveMounted = false;
+  if (rc != 0) {
+    ps4Log("[lime-ps4] sceSaveDataUmount(%s) -> 0x%08x\n",
+           s_saveMountPoint.data, (uint32_t)rc);
+  }
+}
+
+void PS4SyncSaveData() {
+  if (!s_saveMounted || !s_fnSaveDataUmount || !s_fnSaveDataMount2) return;
+  // Unmounting commits the PFS save container to HDD so data survives abrupt
+  // app close; immediately remount so subsequent reads/writes stay valid.
+  int32_t umountRc = s_fnSaveDataUmount(&s_saveMountPoint);
+  s_saveMounted = false;
+  if (umountRc != 0) {
+    ps4Log("[lime-ps4] SaveData sync umount(%s) -> 0x%08x\n",
+           s_saveMountPoint.data, (uint32_t)umountRc);
+  }
+  if (!ps4MountSaveData(true)) {
+    ps4Log("[lime-ps4] SaveData sync remount failed\n");
+  }
+}
+
+const char *PS4GetStorageDirectory() {
+  return s_storageDir;
+}
+
+static void ps4InitSaveStorage(const char *sysDir, int32_t userId) {
+  s_saveUserId = userId;
+  const int32_t saveInternalRc = loadInternalSysmodule(ORBIS_SYSMODULE_INTERNAL_SAVE_DATA, "SAVE_DATA");
+  (void)saveInternalRc;
+
+  if (sysDir && sysDir[0] != '\0') {
+    char path[320];
+    int n = snprintf(path, sizeof(path), "%s/libSceSaveData.sprx", sysDir);
+    if (n > 0 && (size_t)n < sizeof(path)) {
+      s_saveDataModule = loadModule(path);
+    }
+  }
+
+  if (s_saveDataModule >= 0) {
+    void *sym = nullptr;
+    if (sceKernelDlsym(s_saveDataModule, "sceSaveDataInitialize3", &sym) == 0)
+      s_fnSaveDataInit3 = reinterpret_cast<FnSaveDataInit3>(sym);
+    sym = nullptr;
+    if (sceKernelDlsym(s_saveDataModule, "sceSaveDataMount2", &sym) == 0)
+      s_fnSaveDataMount2 = reinterpret_cast<FnSaveDataMount2>(sym);
+    sym = nullptr;
+    if (sceKernelDlsym(s_saveDataModule, "sceSaveDataUmount", &sym) == 0)
+      s_fnSaveDataUmount = reinterpret_cast<FnSaveDataUmount>(sym);
+    sym = nullptr;
+    if (sceKernelDlsym(s_saveDataModule, "sceSaveDataTerminate", &sym) == 0)
+      s_fnSaveDataTerminate = reinterpret_cast<FnSaveDataTerminate>(sym);
+  }
+
+  if (s_fnSaveDataInit3 && s_fnSaveDataMount2 && s_fnSaveDataUmount && userId >= 0) {
+    int32_t initRc = s_fnSaveDataInit3(0);
+    // 0x809F0001 = SCE_SAVE_DATA_ERROR_ALREADY_INITIALIZED
+    ps4Log("[lime-ps4] sceSaveDataInitialize3 -> 0x%08x\n", (uint32_t)initRc);
+    if (initRc == 0 || (uint32_t)initRc == 0x809F0001u) {
+      if (ps4MountSaveData(false)) {
+        char probeDir[288];
+        snprintf(probeDir, sizeof(probeDir), "%s/storage/FunkinCrew", s_saveMountPoint.data);
+        if (ps4ProbeWritableDir(probeDir)) {
+          ps4Log("[lime-ps4] SaveData write probe OK (%s)\n", probeDir);
+          return;
+        }
+        ps4Log("[lime-ps4] SaveData write probe failed; unmounting and trying /data/funkin\n");
+        ps4UnmountSaveData();
+      }
+    }
+  } else {
+    ps4Log("[lime-ps4] libSceSaveData unavailable (mod=%d user=%d init=%p mount2=%p umount=%p)\n",
+           s_saveDataModule, userId, (void *)s_fnSaveDataInit3,
+           (void *)s_fnSaveDataMount2, (void *)s_fnSaveDataUmount);
+  }
+
+  // Fallback: probe /data/funkin directly.
+  ps4PrepareStorageTree("/data/funkin");
+  snprintf(s_storageDir, sizeof(s_storageDir), "/data/funkin/storage/FunkinCrew/Funkin/");
+  const bool dataOk = ps4ProbeWritableDir("/data/funkin/storage/FunkinCrew");
+  ps4Log("[lime-ps4] fallback storage=%s (writable=%s)\n", s_storageDir, dataOk ? "yes" : "no");
 }
 
 // Strict "WxH" parser: digits only, no sign, no trailing characters, and the
@@ -1483,6 +1687,11 @@ public:
       s_inBackground = inBackground;
       ps4Log("[lime-ps4] system execution state: %s\n",
              inBackground ? "background (suspend)" : "foreground (resume)");
+      if (inBackground) {
+        ps4UnmountSaveData();
+      } else {
+        ps4MountSaveData(true);
+      }
       if (WindowEvent::callback != nullptr) {
         WindowEvent evt{};
         evt.windowID = 1;
@@ -1541,7 +1750,8 @@ public:
       GamepadEvent conn{};
       conn.id = 0;
       conn.type = GAMEPAD_CONNECT;
-      conn.timestamp = sceKernelGetProcessTime() / 1000.0;
+      // Nanoseconds, matching System::GetTimer() and upstream SDL_GetTicksNS().
+      conn.timestamp = (double)sceKernelGetProcessTime() * 1000.0;
       GamepadEvent::Dispatch(&conn);
       s_gamepadConnected = true;
       ps4Log("[lime-ps4] gamepad 0 connected (DualShock 4)\n");
@@ -1550,7 +1760,8 @@ public:
     OrbisPadData data{};
     if (scePadReadState(s_pad, &data) < 0) return;
 
-    const double ts = sceKernelGetProcessTime() / 1000.0;
+    // Nanoseconds, matching System::GetTimer() and PreciseInputManager.
+    const double ts = (double)sceKernelGetProcessTime() * 1000.0;
     const uint32_t now = data.buttons;
     static const uint32_t masks[] = {
         ORBIS_PAD_BUTTON_CROSS,     // 0: A
@@ -1662,7 +1873,8 @@ Application *CreateApplication() {
   ps4Milestone("internal audio out module: 0x%08x", (uint32_t)audioOutModule);
 
   char dir[256];
-  if (moduleDir(dir, sizeof(dir)))
+  const bool hasModuleDir = moduleDir(dir, sizeof(dir));
+  if (hasModuleDir)
     loadSystemModules(dir, videoOutModule < 0, netModule < 0, audioOutModule < 0);
   else
     ps4Log("[lime-ps4] moduleDir failed; skipping system module preload\n");
@@ -1686,6 +1898,9 @@ Application *CreateApplication() {
   ps4Log("[lime-ps4] pad init: scePadInit 0x%08x, sceUserServiceInitialize 0x%08x, user %d, handle %d\n",
          (uint32_t)padInit, (uint32_t)userInit, userId, s_pad);
   ps4Milestone("pad init: user %d, handle %d", userId, s_pad);
+
+  ps4InitSaveStorage(hasModuleDir ? dir : nullptr, userId);
+  ps4Milestone("save storage ready: %s", s_storageDir);
 
   ps4Milestone("application created");
   return new PS4Application();
