@@ -170,14 +170,21 @@ class PlayerSettings
       trace('Saving keyboard control scheme to user save');
       Save.instance.setControls(id, Keys, keyData);
     }
+    PreciseInputManager.instance.initializeKeys(controls);
 
     if (controls.gamepadsAdded.length > 0)
     {
-      var padData = controls.createSaveData(Gamepad(controls.gamepadsAdded[0]));
+      var padId = controls.gamepadsAdded[0];
+      var padData = controls.createSaveData(Gamepad(padId));
       if (padData != null)
       {
         trace('Saving gamepad control scheme to user save');
-        Save.instance.setControls(id, Gamepad(controls.gamepadsAdded[0]), padData);
+        Save.instance.setControls(id, Gamepad(padId), padData);
+      }
+      var gamepad:Null<FlxGamepad> = FlxG.gamepads.getByID(padId);
+      if (gamepad != null)
+      {
+        PreciseInputManager.instance.initializeButtons(controls, gamepad);
       }
     }
   }

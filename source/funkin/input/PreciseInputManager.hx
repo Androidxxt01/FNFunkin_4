@@ -13,6 +13,7 @@ import flixel.util.FlxSignal.FlxTypedSignal;
 import funkin.play.notes.NoteDirection;
 import funkin.util.FlxGamepadUtil;
 import haxe.Int64;
+import lime.ui.GamepadAxis as LimeGamepadAxis;
 import lime.ui.GamepadButton as LimeGamepadButton;
 import lime.ui.KeyCode;
 import lime.ui.KeyModifier;
@@ -74,7 +75,8 @@ class PreciseInputManager extends FlxKeyManager<FlxKey, PreciseInputList>
   var _deviceBinds:Map<FlxGamepad,
     {
       onButtonDown:LimeGamepadButton->Int64->Void,
-      onButtonUp:LimeGamepadButton->Int64->Void
+      onButtonUp:LimeGamepadButton->Int64->Void,
+      onAxisMove:LimeGamepadAxis->Float->Int64->Void
     }>;
 
   public function new()
@@ -192,18 +194,25 @@ class PreciseInputManager extends FlxKeyManager<FlxKey, PreciseInputList>
     clearButtons();
 
     var limeGamepad = FlxGamepadUtil.getLimeGamepad(gamepad);
-    var callbacks = {
-      onButtonDown: handleButtonDown.bind(gamepad),
-      onButtonUp: handleButtonUp.bind(gamepad)
-    };
-    limeGamepad.onButtonDownPrecise.add(callbacks.onButtonDown);
-    limeGamepad.onButtonUpPrecise.add(callbacks.onButtonUp);
+    if (limeGamepad != null)
+    {
+      var callbacks = {
+        onButtonDown: handleButtonDown.bind(gamepad),
+        onButtonUp: handleButtonUp.bind(gamepad),
+        onAxisMove: handleAxisMove.bind(gamepad)
+      };
+      limeGamepad.onButtonDownPrecise.add(callbacks.onButtonDown);
+      limeGamepad.onButtonUpPrecise.add(callbacks.onButtonUp);
+      limeGamepad.onAxisMovePrecise.add(callbacks.onAxisMove);
+      _deviceBinds.set(gamepad, callbacks);
+    }
 
     for (noteDirection in DIRECTIONS)
     {
       var buttons = getButtonsForDirection(controls, noteDirection);
       for (button in buttons)
       {
+        if (button == FlxGamepadInputID.NONE) continue;
         var input = new FlxInput<FlxGamepadInputID>(button);
 
         var buttonListEntry = _buttonList.get(gamepad.id);
@@ -362,6 +371,109 @@ class PreciseInputManager extends FlxKeyManager<FlxKey, PreciseInputList>
     }
   }
 
+  function handleAxisButton(gamepad:FlxGamepad, buttonId:FlxGamepadInputID, down:Bool, timestamp:Int64):Void
+  {
+    var buttonListEntry = _buttonList.get(gamepad.id);
+    if (buttonListEntry == null || buttonListEntry.indexOf(buttonId) == -1) return;
+
+    updateButtonStates(gamepad, buttonId, down);
+
+    // Distinct negative keyCode per FlxGamepadInputID so axis-backed inputs
+    // never collide with LimeGamepadButton (0..14) or keyboard KeyCodes.
+    var virtualKeyCode:Int = -1000 - (buttonId : Int);
+    if (down)
+    {
+      if (getInputByButton(gamepad, buttonId)?.justPressed ?? false)
+      {
+        onInputPressed.dispatch({
+          noteDirection: getDirectionForButton(gamepad, buttonId),
+          timestamp: timestamp,
+          keyCode: virtualKeyCode
+        });
+        _dirPressTimestamps.set(getDirectionForButton(gamepad, buttonId), timestamp);
+      }
+    }
+    else
+    {
+      if (getInputByButton(gamepad, buttonId)?.justReleased ?? false)
+      {
+        onInputReleased.dispatch({
+          noteDirection: getDirectionForButton(gamepad, buttonId),
+          timestamp: timestamp,
+          keyCode: virtualKeyCode
+        });
+        _dirReleaseTimestamps.set(getDirectionForButton(gamepad, buttonId), timestamp);
+      }
+    }
+  }
+
+  function handleAxisMove(gamepad:FlxGamepad, axis:LimeGamepadAxis, value:Float, timestamp:Int64):Void
+  {
+    var pressThreshold:Float = gamepad.deadZone > 0 ? gamepad.deadZone : 0.15;
+    var releaseThreshold:Float = pressThreshold * 0.7;
+
+    switch (axis)
+    {
+      case TRIGGER_LEFT:
+        if (value >= pressThreshold)
+          handleAxisButton(gamepad, FlxGamepadInputID.LEFT_TRIGGER, true, timestamp);
+        else if (value <= releaseThreshold)
+          handleAxisButton(gamepad, FlxGamepadInputID.LEFT_TRIGGER, false, timestamp);
+
+      case TRIGGER_RIGHT:
+        if (value >= pressThreshold)
+          handleAxisButton(gamepad, FlxGamepadInputID.RIGHT_TRIGGER, true, timestamp);
+        else if (value <= releaseThreshold)
+          handleAxisButton(gamepad, FlxGamepadInputID.RIGHT_TRIGGER, false, timestamp);
+
+      case LEFT_X:
+        if (value <= -pressThreshold)
+          handleAxisButton(gamepad, FlxGamepadInputID.LEFT_STICK_DIGITAL_LEFT, true, timestamp);
+        else if (value >= -releaseThreshold)
+          handleAxisButton(gamepad, FlxGamepadInputID.LEFT_STICK_DIGITAL_LEFT, false, timestamp);
+
+        if (value >= pressThreshold)
+          handleAxisButton(gamepad, FlxGamepadInputID.LEFT_STICK_DIGITAL_RIGHT, true, timestamp);
+        else if (value <= releaseThreshold)
+          handleAxisButton(gamepad, FlxGamepadInputID.LEFT_STICK_DIGITAL_RIGHT, false, timestamp);
+
+      case LEFT_Y:
+        if (value <= -pressThreshold)
+          handleAxisButton(gamepad, FlxGamepadInputID.LEFT_STICK_DIGITAL_UP, true, timestamp);
+        else if (value >= -releaseThreshold)
+          handleAxisButton(gamepad, FlxGamepadInputID.LEFT_STICK_DIGITAL_UP, false, timestamp);
+
+        if (value >= pressThreshold)
+          handleAxisButton(gamepad, FlxGamepadInputID.LEFT_STICK_DIGITAL_DOWN, true, timestamp);
+        else if (value <= releaseThreshold)
+          handleAxisButton(gamepad, FlxGamepadInputID.LEFT_STICK_DIGITAL_DOWN, false, timestamp);
+
+      case RIGHT_X:
+        if (value <= -pressThreshold)
+          handleAxisButton(gamepad, FlxGamepadInputID.RIGHT_STICK_DIGITAL_LEFT, true, timestamp);
+        else if (value >= -releaseThreshold)
+          handleAxisButton(gamepad, FlxGamepadInputID.RIGHT_STICK_DIGITAL_LEFT, false, timestamp);
+
+        if (value >= pressThreshold)
+          handleAxisButton(gamepad, FlxGamepadInputID.RIGHT_STICK_DIGITAL_RIGHT, true, timestamp);
+        else if (value <= releaseThreshold)
+          handleAxisButton(gamepad, FlxGamepadInputID.RIGHT_STICK_DIGITAL_RIGHT, false, timestamp);
+
+      case RIGHT_Y:
+        if (value <= -pressThreshold)
+          handleAxisButton(gamepad, FlxGamepadInputID.RIGHT_STICK_DIGITAL_UP, true, timestamp);
+        else if (value >= -releaseThreshold)
+          handleAxisButton(gamepad, FlxGamepadInputID.RIGHT_STICK_DIGITAL_UP, false, timestamp);
+
+        if (value >= pressThreshold)
+          handleAxisButton(gamepad, FlxGamepadInputID.RIGHT_STICK_DIGITAL_DOWN, true, timestamp);
+        else if (value <= releaseThreshold)
+          handleAxisButton(gamepad, FlxGamepadInputID.RIGHT_STICK_DIGITAL_DOWN, false, timestamp);
+
+      default:
+    }
+  }
+
   static function convertKeyCode(input:KeyCode):FlxKey
   {
     @:privateAccess
@@ -372,6 +484,7 @@ class PreciseInputManager extends FlxKeyManager<FlxKey, PreciseInputList>
 
   function clearKeys():Void
   {
+    _keyList = [];
     _keyListArray = [];
     _keyListMap.clear();
     _keyListDir.clear();
@@ -379,6 +492,8 @@ class PreciseInputManager extends FlxKeyManager<FlxKey, PreciseInputList>
 
   function clearButtons():Void
   {
+    _buttonList.clear();
+    _buttonListMap.clear();
     _buttonListArray = [];
     _buttonListDir.clear();
 
@@ -386,8 +501,12 @@ class PreciseInputManager extends FlxKeyManager<FlxKey, PreciseInputList>
     {
       var callbacks = _deviceBinds.get(gamepad);
       var limeGamepad = FlxGamepadUtil.getLimeGamepad(gamepad);
-      limeGamepad.onButtonDownPrecise.remove(callbacks.onButtonDown);
-      limeGamepad.onButtonUpPrecise.remove(callbacks.onButtonUp);
+      if (limeGamepad != null && callbacks != null)
+      {
+        limeGamepad.onButtonDownPrecise.remove(callbacks.onButtonDown);
+        limeGamepad.onButtonUpPrecise.remove(callbacks.onButtonUp);
+        limeGamepad.onAxisMovePrecise.remove(callbacks.onAxisMove);
+      }
     }
     _deviceBinds.clear();
   }
