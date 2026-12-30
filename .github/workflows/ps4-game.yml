@@ -358,6 +358,7 @@ jobs:
             echo "::error::PIGLET_MODULES_URL archive is neither a valid zip nor tar archive"
             exit 1
           fi
+          chmod -R u+rwX "$extract"
 
           for mod in libScePigletv2VSH.sprx libSceShaccVSH.sprx; do
             found="$(find "$extract" -type f -name "$mod" | head -n 1)"
