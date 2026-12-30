@@ -1,5 +1,5 @@
 diff --git a/project/Build.xml b/project/Build.xml
-index d863cb5..141232e 100644
+index d863cb5..f1ad49f 100644
 --- a/project/Build.xml
 +++ b/project/Build.xml
 @@ -17,18 +17,18 @@
@@ -9,8 +9,7 @@ index d863cb5..141232e 100644
 -	<set name="LIME_EFSW" value="1" if="windows || mac || linux" />
 +	<set name="LIME_EFSW" value="1" if="windows || mac || linux" unless="ps4" />
  	<set name="LIME_FREETYPE" value="1" />
--	<set name="LIME_HARFBUZZ" value="1" />
-+	<set name="LIME_HARFBUZZ" value="1" unless="ps4" />
+ 	<set name="LIME_HARFBUZZ" value="1" />
  	<set name="LIME_LZMA" value="1" />
 -	<set name="LIME_OGG" value="1" />
 -	<set name="LIME_OPUS" value="1" />
@@ -37,16 +36,17 @@ index d863cb5..141232e 100644
  
  		<section if="apple">
  
-@@ -160,7 +160,7 @@
+@@ -160,8 +160,8 @@
  
  			</section>
  
 -			<compilerflag value="-DLIME_OPENGL_GL" if="windows || mac || linux" />
-+			<compilerflag value="-DLIME_OPENGL_GL" if="windows || mac || linux" unless="ps4" />
 -			<compilerflag value="-DLIME_OPENGL_GLES2" if="android || iphone" />
++			<compilerflag value="-DLIME_OPENGL_GL" if="windows || mac || linux" unless="ps4" />
 +			<compilerflag value="-DLIME_OPENGL_GLES2" if="android || iphone || ps4" />
  			<compilerflag value="-DLIME_OPENGL" />
  
+ 			<file name="src/bindings/opengl/OpenGLBindings.cpp" />
 @@ -181,6 +181,20 @@
  
  		</section>
@@ -138,8 +138,24 @@ index 139b48b..7fc9864 100644
  				<compilerflag value="-DFT_CONFIG_OPTION_SYSTEM_ZLIB" />
  
  			</section>
+diff --git a/project/lib/glad-files.xml b/project/lib/glad-files.xml
+index 2393a0f..69a0311 100644
+--- a/project/lib/glad-files.xml
++++ b/project/lib/glad-files.xml
+@@ -4,9 +4,9 @@
+ 
+ 		<compilerflag value="-I${NATIVE_TOOLKIT_PATH}/glad/include" />
+ 
+-		<file name="${NATIVE_TOOLKIT_PATH}/glad/src/gl.c" if="windows || mac || linux" />
++		<file name="${NATIVE_TOOLKIT_PATH}/glad/src/gl.c" if="windows || mac || linux" unless="ps4" />
+ 
+-		<file name="${NATIVE_TOOLKIT_PATH}/glad/src/gles2.c" if="android || rpi" />
++		<file name="${NATIVE_TOOLKIT_PATH}/glad/src/gles2.c" if="android || rpi || ps4" />
+ 
+ 	</files>
+ 
 diff --git a/project/src/ExternalInterface.cpp b/project/src/ExternalInterface.cpp
-index b023763..f8a9764 100644
+index b023763..6fd02c1 100644
 --- a/project/src/ExternalInterface.cpp
 +++ b/project/src/ExternalInterface.cpp
 @@ -57,6 +57,7 @@
@@ -150,7 +166,7 @@ index b023763..f8a9764 100644
  #include <cstdlib>
  #include <cstring>
  #include <memory>
-@@ -64,6 +65,37 @@
+@@ -64,6 +65,30 @@
  namespace lime
  {
  
@@ -158,20 +174,13 @@ index b023763..f8a9764 100644
 +	void PS4Milestone(const char *text);
 +#endif
 +
-+	// Records every image decode in the PS4 crash log so a fault during asset
-+	// loading shows which file was being processed. No-op on other targets.
++	// Kept as a no-op on success to avoid hundreds of synchronous klog syscalls
++	// during asset loading; decode failures still record a milestone.
 +	static void ps4AssetMilestone(const char *decoder, const char *name, const ImageBuffer *imageBuffer)
 +	{
-+#ifdef LIME_PS4
-+		char line[192];
-+		snprintf(line, sizeof(line), "assets: %s %s %dx%d", decoder, (name && name[0]) ? name : "(memory)",
-+		         imageBuffer->width, imageBuffer->height);
-+		PS4Milestone(line);
-+#else
 +		(void)decoder;
 +		(void)name;
 +		(void)imageBuffer;
-+#endif
 +	}
 +
 +	static void ps4AssetMilestoneFailed(const char *name)
@@ -188,8 +197,7 @@ index b023763..f8a9764 100644
  	void gc_application(value handle)
  	{
  		Application *application = (Application *)val_data(handle);
-@@ -418,8 +450,25 @@ namespace lime
- 	value lime_font_get_family_name(value fontHandle)
+@@ -419,8 +444,28 @@ namespace lime
  	{
  		Font *font = (Font *)val_data(fontHandle);
  		wchar_t *name = font->GetFamilyName();
@@ -207,14 +215,19 @@ index b023763..f8a9764 100644
 +			}
 +			buf[i] = '\0';
 +			result = alloc_string(buf);
++			char logLine[300];
++			snprintf(logLine, sizeof(logLine), "font: %s", buf);
++			PS4Milestone(logLine);
 +		}
 +#else
  		value result = alloc_wstring(name);
+-		delete name;
 +#endif
- 		delete name;
++		delete[] name;
  		return result;
  	}
-@@ -699,53 +748,64 @@ namespace lime
+ 
+@@ -699,53 +744,64 @@ namespace lime
  
  		if (PNG::Decode(&resource, &imageBuffer))
  		{
@@ -280,7 +293,7 @@ index b023763..f8a9764 100644
  		return alloc_null();
  	}
  
-@@ -1394,6 +1437,12 @@ namespace lime
+@@ -1394,6 +1450,12 @@ namespace lime
  		((Window *)val_data(window))->ContextMakeCurrent();
  	}
  
@@ -293,7 +306,7 @@ index b023763..f8a9764 100644
  	value lime_window_create(value application, int width, int height, int flags, HxString title)
  	{
  		Window *window = MakeWindow((Application *)val_data(application), width, height, flags, hxs_utf8(title, nullptr));
-@@ -1971,6 +2020,7 @@ namespace lime
+@@ -1971,6 +2033,7 @@ namespace lime
  	DEFINE_PRIME1v(lime_window_close);
  	DEFINE_PRIME1v(lime_window_context_flip);
  	DEFINE_PRIME1v(lime_window_context_make_current);
@@ -301,147 +314,8 @@ index b023763..f8a9764 100644
  	DEFINE_PRIME5(lime_window_create);
  	DEFINE_PRIME2v(lime_window_event_manager_register);
  	DEFINE_PRIME1v(lime_window_focus);
-diff --git a/src/lime/_internal/backend/native/NativeCFFI.hx b/src/lime/_internal/backend/native/NativeCFFI.hx
-index bb2b753..a69c8f6 100644
---- a/src/lime/_internal/backend/native/NativeCFFI.hx
-+++ b/src/lime/_internal/backend/native/NativeCFFI.hx
-@@ -154,6 +154,7 @@ class NativeCFFI
- 	private static var lime_window_close = new cpp.Callable<cpp.Object->cpp.Void>(cpp.Prime._loadPrime("lime", "lime_window_close", "ov", false));
- 	private static var lime_window_context_flip = new cpp.Callable<cpp.Object->cpp.Void>(cpp.Prime._loadPrime("lime", "lime_window_context_flip", "ov", false));
- 	private static var lime_window_context_make_current = new cpp.Callable<cpp.Object->cpp.Void>(cpp.Prime._loadPrime("lime", "lime_window_context_make_current", "ov", false));
-+	private static var lime_window_set_cairo_surface = new cpp.Callable<cpp.Object->cpp.Object->cpp.Void>(cpp.Prime._loadPrime("lime", "lime_window_set_cairo_surface", "oov", false));
- 	private static var lime_window_create = new cpp.Callable<cpp.Object->Int->Int->Int->String->cpp.Object>(cpp.Prime._loadPrime("lime", "lime_window_create", "oiiiso", false));
- 	private static var lime_window_focus = new cpp.Callable<cpp.Object->cpp.Void>(cpp.Prime._loadPrime("lime", "lime_window_focus", "ov", false));
- 	private static var lime_window_get_handle = new cpp.Callable<cpp.Object->Float>(cpp.Prime._loadPrime("lime", "lime_window_get_handle", "od", false));
-@@ -331,6 +332,7 @@ class NativeCFFI
- 	private static var lime_window_close = CFFI.load("lime", "lime_window_close", 1);
- 	private static var lime_window_context_flip = CFFI.load("lime", "lime_window_context_flip", 1);
- 	private static var lime_window_context_make_current = CFFI.load("lime", "lime_window_context_make_current", 1);
-+	private static var lime_window_set_cairo_surface = CFFI.load("lime", "lime_window_set_cairo_surface", 2);
- 	private static var lime_window_create = CFFI.load("lime", "lime_window_create", 5);
- 	private static var lime_window_focus = CFFI.load("lime", "lime_window_focus", 1);
- 	private static var lime_window_get_handle = CFFI.load("lime", "lime_window_get_handle", 1);
-diff --git a/src/lime/_internal/backend/native/NativeWindow.hx b/src/lime/_internal/backend/native/NativeWindow.hx
-index 97e3c69..f28a20c 100644
---- a/src/lime/_internal/backend/native/NativeWindow.hx
-+++ b/src/lime/_internal/backend/native/NativeWindow.hx
-@@ -9,6 +9,11 @@ import lime.graphics.Image;
- import lime.graphics.ImageBuffer;
- import lime.graphics.OpenGLRenderContext;
- import lime.graphics.RenderContext;
-+#if ps4
-+import lime.graphics.cairo.Cairo;
-+import lime.graphics.cairo.CairoFormat;
-+import lime.graphics.cairo.CairoImageSurface;
-+#end
- import lime.math.Rectangle;
- import lime.math.Vector2;
- import lime.system.CFFI;
-@@ -132,6 +137,44 @@ class NativeWindow
- 		var context = new RenderContext();
- 		context.window = parent;
- 
-+		#if ps4
-+		if (NativeCFFI.lime_window_get_context(handle) != 0)
-+		{
-+			var gl = new NativeOpenGLRenderContext();
-+
-+			#if lime_opengl
-+			context.gl = gl;
-+			#end
-+
-+			context.gles2 = gl;
-+			context.webgl = gl;
-+			context.type = gl.type;
-+			context.version = Std.string(gl.version);
-+
-+			if (gl.type == OPENGLES && gl.version >= 3)
-+			{
-+				context.gles3 = gl;
-+				context.webgl2 = gl;
-+			}
-+
-+			if (GL.context == null)
-+			{
-+				GL.context = gl;
-+			}
-+		}
-+		else
-+		{
-+			// Fallback when Piglet + Shacc modules are unavailable: render into a
-+			// Cairo ARGB32 image surface and present through SceVideoOut.
-+			contextAttributes.hardware = false;
-+			var surface = new CairoImageSurface(CairoFormat.ARGB32, parent.__width, parent.__height);
-+			var cairo = new Cairo(surface);
-+			NativeCFFI.lime_window_set_cairo_surface(handle, surface);
-+			context.cairo = cairo;
-+			context.type = CAIRO;
-+			context.version = Cairo.versionString;
-+		}
-+		#else
- 		var gl = new NativeOpenGLRenderContext();
- 
- 		#if lime_opengl
-@@ -153,6 +196,7 @@ class NativeWindow
- 		{
- 			GL.context = gl;
- 		}
-+		#end
- 
- 		contextAttributes.type = context.type;
- 		context.attributes = contextAttributes;
-diff --git a/src/lime/tools/Platform.hx b/src/lime/tools/Platform.hx
-index 1838ba0..75fb5df 100644
---- a/src/lime/tools/Platform.hx
-+++ b/src/lime/tools/Platform.hx
-@@ -7,6 +7,7 @@ enum abstract Platform(String) from hxp.HostPlatform
- 	var IOS = "ios";
- 	var LINUX = "linux";
- 	var MAC = "mac";
-+	var PS4 = "ps4";
- 	var WINDOWS = "windows";
- 	var CUSTOM = null;
- 
-diff --git a/tools/CommandLineTools.hx b/tools/CommandLineTools.hx
-index 8d166ba..a7bb99a 100644
---- a/tools/CommandLineTools.hx
-+++ b/tools/CommandLineTools.hx
-@@ -18,8 +18,8 @@ import lime.tools.Dependency;
- import lime.tools.HXProject;
- import lime.tools.Keystore;
- import lime.tools.MetaData;
--import lime.tools.Platform;
- import lime.tools.PlatformTarget;
-+import lime.tools.Platform;
- import lime.tools.ProjectXMLParser;
- import lime.tools.WindowData;
- 
-@@ -562,6 +562,9 @@ class CommandLineTools
- 				case LINUX:
- 					platform = new LinuxPlatform(command, project, targetFlags);
- 
-+				case PS4:
-+					platform = new PS4Platform(command, project, targetFlags);
-+
- 				case HTML5:
- 					platform = new HTML5Platform(command, project, targetFlags);
- 
-diff --git a/project/lib/glad-files.xml b/project/lib/glad-files.xml
---- a/project/lib/glad-files.xml
-+++ b/project/lib/glad-files.xml
-@@ -4,9 +4,9 @@
- 
- 		<compilerflag value="-I${NATIVE_TOOLKIT_PATH}/glad/include" />
- 
--		<file name="${NATIVE_TOOLKIT_PATH}/glad/src/gl.c" if="windows || mac || linux" />
-+		<file name="${NATIVE_TOOLKIT_PATH}/glad/src/gl.c" if="windows || mac || linux" unless="ps4" />
- 
--		<file name="${NATIVE_TOOLKIT_PATH}/glad/src/gles2.c" if="android || rpi" />
-+		<file name="${NATIVE_TOOLKIT_PATH}/glad/src/gles2.c" if="android || rpi || ps4" />
- 
- 	</files>
- 
 diff --git a/project/src/bindings/opengl/OpenGLBindings.cpp b/project/src/bindings/opengl/OpenGLBindings.cpp
+index 40a6bf6..d098e62 100644
 --- a/project/src/bindings/opengl/OpenGLBindings.cpp
 +++ b/project/src/bindings/opengl/OpenGLBindings.cpp
 @@ -2,7 +2,18 @@
@@ -463,7 +337,7 @@ diff --git a/project/src/bindings/opengl/OpenGLBindings.cpp b/project/src/bindin
  #include <string>
  #include <system/CFFIPointer.h>
  #include <system/Mutex.h>
-@@ -408,9 +419,135 @@
+@@ -408,9 +419,135 @@ namespace lime
  		glColorMask(red, green, blue, alpha);
  	}
  
@@ -599,7 +473,7 @@ diff --git a/project/src/bindings/opengl/OpenGLBindings.cpp b/project/src/bindin
  	}
  
  	void lime_gl_compressed_tex_image_2d(int target, int level, int internalformat, int width, int height, int border, int imageSize, double data)
-@@ -1749,7 +1886,18 @@
+@@ -1749,7 +1886,18 @@ namespace lime
  
  	void lime_gl_shader_source(int handle, HxString source)
  	{
@@ -618,7 +492,7 @@ diff --git a/project/src/bindings/opengl/OpenGLBindings.cpp b/project/src/bindin
  	}
  
  	void lime_gl_stencil_func(int func, int ref, int mask)
-@@ -2115,8 +2263,23 @@
+@@ -2115,8 +2263,23 @@ namespace lime
  #if defined(LIME_GLAD)
  
  #ifdef LIME_OPENGL_GLES2
@@ -642,7 +516,7 @@ diff --git a/project/src/bindings/opengl/OpenGLBindings.cpp b/project/src/bindin
  
  #ifdef LIME_OPENGL_GL
  			gladLoadGL((GLADloadfunc)SDL_GL_GetProcAddress);
-@@ -2124,6 +2287,7 @@
+@@ -2124,6 +2287,7 @@ namespace lime
  
  #endif
  
@@ -651,14 +525,10 @@ diff --git a/project/src/bindings/opengl/OpenGLBindings.cpp b/project/src/bindin
  		}
  
 diff --git a/project/src/media/decoders/OggDecoder.cpp b/project/src/media/decoders/OggDecoder.cpp
-index 0000000..0000000 100644
+index 34418f3..10816a3 100644
 --- a/project/src/media/decoders/OggDecoder.cpp
 +++ b/project/src/media/decoders/OggDecoder.cpp
-@@ -62,9 +62,13 @@ namespace lime
- 
- 		if (ov_open_callbacks(file, vorbisFile, NULL, 0, VORBISFILE_CALLBACKS) != 0)
- 		{
- 			ov_clear(vorbisFile);
+@@ -66,6 +66,10 @@ namespace lime
  
  			delete vorbisFile;
  
@@ -668,13 +538,163 @@ index 0000000..0000000 100644
 +
  			return false;
  		}
+ 
+diff --git a/project/src/text/Font.cpp b/project/src/text/Font.cpp
+index 11110ac..efa00f3 100644
+--- a/project/src/text/Font.cpp
++++ b/project/src/text/Font.cpp
+@@ -1,4 +1,5 @@
+ #include <algorithm>
++#include <cstring>
+ #include <ft2build.h>
+ #include <graphics/ImageBuffer.h>
+ #include <list>
+@@ -257,6 +258,11 @@ namespace lime
+ 		this->face = 0;
+ 		this->faceMemory = 0;
+ 
++		if (!library)
++		{
++			InitializeLibrary();
++		}
++
+ 		if (resource)
+ 		{
+ 			File file = resource->path ? File(resource->path, "rb") : File(resource->data);
+@@ -357,14 +363,17 @@ namespace lime
+ 					{
+ 						len = sfnt_name.string_len;
+ 						family_name = new wchar_t[len + 1];
+-						mbstowcs(family_name, (const char *)sfnt_name.string, len);
++						for (i = 0; i < len; i++)
++						{
++							family_name[i] = (wchar_t)(unsigned char)sfnt_name.string[i];
++						}
+ 						family_name[len] = L'\0';
+ 						return family_name;
+ 					}
+ 					else if ((sfnt_name.platform_id == TT_PLATFORM_MICROSOFT) && (sfnt_name.encoding_id == TT_MS_ID_UNICODE_CS))
+ 					{
+ 						len = sfnt_name.string_len / 2;
+-						family_name = (wchar_t *)malloc((len + 1) * sizeof(wchar_t));
++						family_name = new wchar_t[len + 1];
+ 
+ 						for (i = 0; i < len; i++)
+ 						{
+@@ -378,6 +387,19 @@ namespace lime
+ 			}
+ 		}
+ 
++		if (face && ((FT_Face)face)->family_name)
++		{
++			const char *fallback = ((FT_Face)face)->family_name;
++			len = (int)strlen(fallback);
++			family_name = new wchar_t[len + 1];
++			for (i = 0; i < len; i++)
++			{
++				family_name[i] = (wchar_t)(unsigned char)fallback[i];
++			}
++			family_name[len] = L'\0';
++			return family_name;
++		}
++
+ 		return NULL;
+ 	}
+ 
+diff --git a/src/lime/_internal/backend/native/NativeCFFI.hx b/src/lime/_internal/backend/native/NativeCFFI.hx
+index bb2b753..a69c8f6 100644
+--- a/src/lime/_internal/backend/native/NativeCFFI.hx
++++ b/src/lime/_internal/backend/native/NativeCFFI.hx
+@@ -154,6 +154,7 @@ class NativeCFFI
+ 	private static var lime_window_close = new cpp.Callable<cpp.Object->cpp.Void>(cpp.Prime._loadPrime("lime", "lime_window_close", "ov", false));
+ 	private static var lime_window_context_flip = new cpp.Callable<cpp.Object->cpp.Void>(cpp.Prime._loadPrime("lime", "lime_window_context_flip", "ov", false));
+ 	private static var lime_window_context_make_current = new cpp.Callable<cpp.Object->cpp.Void>(cpp.Prime._loadPrime("lime", "lime_window_context_make_current", "ov", false));
++	private static var lime_window_set_cairo_surface = new cpp.Callable<cpp.Object->cpp.Object->cpp.Void>(cpp.Prime._loadPrime("lime", "lime_window_set_cairo_surface", "oov", false));
+ 	private static var lime_window_create = new cpp.Callable<cpp.Object->Int->Int->Int->String->cpp.Object>(cpp.Prime._loadPrime("lime", "lime_window_create", "oiiiso", false));
+ 	private static var lime_window_focus = new cpp.Callable<cpp.Object->cpp.Void>(cpp.Prime._loadPrime("lime", "lime_window_focus", "ov", false));
+ 	private static var lime_window_get_handle = new cpp.Callable<cpp.Object->Float>(cpp.Prime._loadPrime("lime", "lime_window_get_handle", "od", false));
+@@ -331,6 +332,7 @@ class NativeCFFI
+ 	private static var lime_window_close = CFFI.load("lime", "lime_window_close", 1);
+ 	private static var lime_window_context_flip = CFFI.load("lime", "lime_window_context_flip", 1);
+ 	private static var lime_window_context_make_current = CFFI.load("lime", "lime_window_context_make_current", 1);
++	private static var lime_window_set_cairo_surface = CFFI.load("lime", "lime_window_set_cairo_surface", 2);
+ 	private static var lime_window_create = CFFI.load("lime", "lime_window_create", 5);
+ 	private static var lime_window_focus = CFFI.load("lime", "lime_window_focus", 1);
+ 	private static var lime_window_get_handle = CFFI.load("lime", "lime_window_get_handle", 1);
+diff --git a/src/lime/_internal/backend/native/NativeWindow.hx b/src/lime/_internal/backend/native/NativeWindow.hx
+index 97e3c69..1c4ffeb 100644
+--- a/src/lime/_internal/backend/native/NativeWindow.hx
++++ b/src/lime/_internal/backend/native/NativeWindow.hx
+@@ -9,6 +9,11 @@ import lime.graphics.Image;
+ import lime.graphics.ImageBuffer;
+ import lime.graphics.OpenGLRenderContext;
+ import lime.graphics.RenderContext;
++#if ps4
++import lime.graphics.cairo.Cairo;
++import lime.graphics.cairo.CairoFormat;
++import lime.graphics.cairo.CairoImageSurface;
++#end
+ import lime.math.Rectangle;
+ import lime.math.Vector2;
+ import lime.system.CFFI;
+@@ -132,6 +137,44 @@ class NativeWindow
+ 		var context = new RenderContext();
+ 		context.window = parent;
+ 
++		#if ps4
++		if (NativeCFFI.lime_window_get_context(handle) != 0)
++		{
++			var gl = new NativeOpenGLRenderContext();
++
++			#if lime_opengl
++			context.gl = gl;
++			#end
++
++			context.gles2 = gl;
++			context.webgl = gl;
++			context.type = gl.type;
++			context.version = Std.string(gl.version);
++
++			if (gl.type == OPENGLES && gl.version >= 3)
++			{
++				context.gles3 = gl;
++				context.webgl2 = gl;
++			}
++
++			if (GL.context == null)
++			{
++				GL.context = gl;
++			}
++		}
++		else
++		{
++			// Fallback when Piglet + Shacc modules are unavailable: render into a
++			// Cairo ARGB32 image surface and present through SceVideoOut.
++			contextAttributes.hardware = false;
++			var surface = new CairoImageSurface(CairoFormat.ARGB32, parent.__width, parent.__height);
++			var cairo = new Cairo(surface);
++			NativeCFFI.lime_window_set_cairo_surface(handle, surface);
++			context.cairo = cairo;
++			context.type = CAIRO;
++			context.version = Cairo.versionString;
++		}
++		#else
+ 		var gl = new NativeOpenGLRenderContext();
+ 
+ 		#if lime_opengl
+@@ -153,6 +196,7 @@ class NativeWindow
+ 		{
+ 			GL.context = gl;
+ 		}
++		#end
+ 
+ 		contextAttributes.type = context.type;
+ 		context.attributes = contextAttributes;
 diff --git a/src/lime/media/AudioBuffer.hx b/src/lime/media/AudioBuffer.hx
-index 0000000..0000000 100644
+index 7c941f8..6c38117 100644
 --- a/src/lime/media/AudioBuffer.hx
 +++ b/src/lime/media/AudioBuffer.hx
-@@ -89,7 +89,14 @@ class AudioBuffer
- 	**/
- 	public function dispose():Void
+@@ -91,6 +91,13 @@ class AudioBuffer
  	{
  		#if (js && html5 && lime_howlerjs)
  		__srcHowl.unload();
@@ -687,8 +707,9 @@ index 0000000..0000000 100644
 +		data = null;
  		#end
  	}
+ 
 diff --git a/src/lime/media/AudioManager.hx b/src/lime/media/AudioManager.hx
-index 0000000..0000000 100644
+index ad45a29..2c621df 100644
 --- a/src/lime/media/AudioManager.hx
 +++ b/src/lime/media/AudioManager.hx
 @@ -54,7 +54,7 @@ class AudioManager
@@ -709,3 +730,39 @@ index 0000000..0000000 100644
  		final alConfig:Array<String> = [];
  
  		alConfig.push('[general]');
+diff --git a/src/lime/tools/Platform.hx b/src/lime/tools/Platform.hx
+index 1838ba0..75fb5df 100644
+--- a/src/lime/tools/Platform.hx
++++ b/src/lime/tools/Platform.hx
+@@ -7,6 +7,7 @@ enum abstract Platform(String) from hxp.HostPlatform
+ 	var IOS = "ios";
+ 	var LINUX = "linux";
+ 	var MAC = "mac";
++	var PS4 = "ps4";
+ 	var WINDOWS = "windows";
+ 	var CUSTOM = null;
+ 
+diff --git a/tools/CommandLineTools.hx b/tools/CommandLineTools.hx
+index 8d166ba..a7bb99a 100644
+--- a/tools/CommandLineTools.hx
++++ b/tools/CommandLineTools.hx
+@@ -18,8 +18,8 @@ import lime.tools.Dependency;
+ import lime.tools.HXProject;
+ import lime.tools.Keystore;
+ import lime.tools.MetaData;
+-import lime.tools.Platform;
+ import lime.tools.PlatformTarget;
++import lime.tools.Platform;
+ import lime.tools.ProjectXMLParser;
+ import lime.tools.WindowData;
+ 
+@@ -562,6 +562,9 @@ class CommandLineTools
+ 				case LINUX:
+ 					platform = new LinuxPlatform(command, project, targetFlags);
+ 
++				case PS4:
++					platform = new PS4Platform(command, project, targetFlags);
++
+ 				case HTML5:
+ 					platform = new HTML5Platform(command, project, targetFlags);
+ 

@@ -867,9 +867,9 @@ class Project extends HXProject
     // Video subtitles only work via using hxvlc.
     FEATURE_VIDEO_SUBTITLES.apply(this, FEATURE_VIDEO_PLAYBACK.isEnabled(this) && !isWeb());
 
-    // Should be true on debug builds or if GITHUB_BUILD is enabled.
-    FEATURE_DEBUG_FUNCTIONS.apply(this, isDebug() || GITHUB_BUILD.isEnabled(this));
-    FEATURE_RESULTS_DEBUG.apply(this, isDebug() || GITHUB_BUILD.isEnabled(this));
+    // Should be true on debug builds or if GITHUB_BUILD is enabled (disabled on PS4 for performance).
+    FEATURE_DEBUG_FUNCTIONS.apply(this, !isPS4() && (isDebug() || GITHUB_BUILD.isEnabled(this)));
+    FEATURE_RESULTS_DEBUG.apply(this, !isPS4() && (isDebug() || GITHUB_BUILD.isEnabled(this)));
 
     // Should be true on desktop, non-tester builds.
     // We don't want testers to accidentally leak songs to their Discord friends!
@@ -902,8 +902,8 @@ class Project extends HXProject
     // Web has it disabled due to performance cost of `preserveDrawingBuffer`.
     FEATURE_SCREENSHOTS.apply(this, isDesktop());
 
-    // Should be true except on mobile builds.
-    FEATURE_FILE_DROP.apply(this, !isMobile());
+    // Should be true except on mobile/PS4 builds.
+    FEATURE_FILE_DROP.apply(this, !(isMobile() || isPS4()));
 
     // Audio context issues only exist on web builds.
     FEATURE_TOUCH_HERE_TO_PLAY.apply(this, isWeb());
@@ -929,9 +929,9 @@ class Project extends HXProject
     // It's kept off for desktop due to the low ASTC support on desktop GPUs (which seem to be only among Intergrated Graphics).
     FEATURE_COMPRESSED_TEXTURES.apply(this, isMobile() && isRelease() && !isIOSSimulator());
 
-    // Turns the debug display off if you are on a non debug mobile build
+    // Turns the debug display off if you are on a non debug mobile/PS4 build
     // Desktop (Native and Web) always has it | Used for mobile debugging purposes
-    FEATURE_DEBUG_DISPLAY.apply(this, !isMobile() || FEATURE_DEBUG_FUNCTIONS.isEnabled(this));
+    FEATURE_DEBUG_DISPLAY.apply(this, !(isMobile() || isPS4()) || FEATURE_DEBUG_FUNCTIONS.isEnabled(this));
 
     renderFlagsTable();
   }
@@ -1011,13 +1011,13 @@ class Project extends HXProject
     {
       setHaxedef("HXCPP_CHECK_POINTER");
       setHaxedef("HXCPP_STACK_LINE");
+      setHaxedef("HXCPP_STACK_TRACE");
     }
     if (isPS4())
     {
       setHaxedef("lime_openal");
       setHaxedef("lime_opengles");
     }
-    setHaxedef("HXCPP_STACK_TRACE");
     setHaxedef("hscriptPos");
 
     if (FEATURE_DEBUG_FUNCTIONS.isDisabled(this) || isPS4())

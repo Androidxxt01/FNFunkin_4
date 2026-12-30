@@ -237,11 +237,11 @@ jobs:
         id: ps4-obj-cache
         uses: actions/cache/restore@v4
         with:
-          path: export/debug/ps4/obj
-          key: ps4-game-obj-${{ hashFiles('hmm.json', 'project.hxp', 'ps4/lime/**', 'ps4/haxe/**', 'source/**', 'templates/**', '.github/workflows/ps4-game.yml') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: export/release/ps4/obj
+          key: ps4-game-obj-release-${{ hashFiles('hmm.json', 'project.hxp', 'ps4/lime/**', 'ps4/haxe/**', 'source/**', 'templates/**', '.github/workflows/ps4-game.yml') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ps4-game-obj-${{ hashFiles('hmm.json', 'project.hxp', 'ps4/lime/**', 'ps4/haxe/**', 'source/**', 'templates/**', '.github/workflows/ps4-game.yml') }}-
-            ps4-game-obj-
+            ps4-game-obj-release-${{ hashFiles('hmm.json', 'project.hxp', 'ps4/lime/**', 'ps4/haxe/**', 'source/**', 'templates/**', '.github/workflows/ps4-game.yml') }}-
+            ps4-game-obj-release-
 
       - name: Build FNF PS4
         timeout-minutes: 120
@@ -262,7 +262,7 @@ jobs:
           echo "$shim" >> "$GITHUB_PATH"
           export PATH="$shim:$PATH"
 
-          export HXCPP_COMPILE_CACHE="$PWD/export/debug/ps4/obj/hxcpp-cache"
+          export HXCPP_COMPILE_CACHE="$PWD/export/release/ps4/obj/hxcpp-cache"
           export HXCPP_CACHE_MB=0
           mkdir -p "$HXCPP_COMPILE_CACHE"
           find "$HXCPP_COMPILE_CACHE" -name '*.tmp.*' -delete 2>/dev/null || true
@@ -272,7 +272,7 @@ jobs:
           : > "$build_log"
           rm -f "$error_flag"
 
-          setsid haxelib run lime build ps4 -debug -verbose > "$build_log" 2>&1 &
+          setsid haxelib run lime build ps4 -release -verbose > "$build_log" 2>&1 &
           build_pid=$!
           build_pgid="$(ps -o pgid= -p "$build_pid" | tr -d '[:space:]')"
           if [ "$build_pgid" != "$build_pid" ]; then
@@ -330,8 +330,8 @@ jobs:
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
-          path: export/debug/ps4/obj
-          key: ps4-game-obj-${{ hashFiles('hmm.json', 'project.hxp', 'ps4/lime/**', 'ps4/haxe/**', 'source/**', 'templates/**', '.github/workflows/ps4-game.yml') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: export/release/ps4/obj
+          key: ps4-game-obj-release-${{ hashFiles('hmm.json', 'project.hxp', 'ps4/lime/**', 'ps4/haxe/**', 'source/**', 'templates/**', '.github/workflows/ps4-game.yml') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Prepare optional Piglet modules
         env:
@@ -376,8 +376,8 @@ jobs:
         working-directory: ps4/haxe
         run: |
           make -j"$(nproc)" all \
-            LIME_ELF="$GITHUB_WORKSPACE/export/debug/ps4/obj/ApplicationMain-debug" \
-            GAME_ASSETS_DIR="$GITHUB_WORKSPACE/export/debug/linux/bin" \
+            LIME_ELF="$GITHUB_WORKSPACE/export/release/ps4/obj/ApplicationMain" \
+            GAME_ASSETS_DIR="$GITHUB_WORKSPACE/export/release/linux/bin" \
             PIGLET_MODULES_DIR="${PIGLET_MODULES_DIR:-}"
           readelf -S out/Main | grep -q '\.debug_info'
 

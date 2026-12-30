@@ -1,5 +1,5 @@
 # Package metadata.
-TITLE       := FNF PS4 Haxe
+TITLE       := Friday Night Funkin
 VERSION     := 1.00
 TITLE_ID    := FNFN00002
 CONTENT_ID  := IV0000-FNFN00002_00-HAXEPS4000000000
@@ -57,7 +57,7 @@ GAME_ASSETS_DIR ?=
 $(CONTENT_ID).pkg: pkg.gp4
 	$(TOOLCHAIN)/bin/linux/PkgTool.Core pkg_build $< .
 
-pkg.gp4: eboot.bin sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png $(SCE_MODULES)
+pkg.gp4: eboot.bin sce_sys/about/right.sprx sce_sys/param.sfo sce_sys/icon0.png sce_sys/pic0.png sce_sys/pic1.png $(SCE_MODULES)
 	$(TOOLCHAIN)/bin/linux/create-gp4 -out $@ --content-id=$(CONTENT_ID) --files "$^"
 	@if [ -n "$(GAME_ASSETS_DIR)" ]; then \
 		python3 add_gp4_assets.py $@ "$(GAME_ASSETS_DIR)"; \
@@ -90,7 +90,15 @@ sce_sys/about/right.sprx: $(SAMPLE_DIR)/sce_sys/about/right.sprx
 	@mkdir -p $(@D)
 	cp $< $@
 
-sce_sys/icon0.png: $(SAMPLE_DIR)/sce_sys/icon0.png
+sce_sys/icon0.png: sce_sys_assets/icon0.png
+	@mkdir -p $(@D)
+	cp $< $@
+
+sce_sys/pic0.png: sce_sys_assets/pic1.png
+	@mkdir -p $(@D)
+	cp $< $@
+
+sce_sys/pic1.png: sce_sys_assets/pic1.png
 	@mkdir -p $(@D)
 	cp $< $@
 

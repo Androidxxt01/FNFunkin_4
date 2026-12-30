@@ -21,12 +21,18 @@ OLD_TAIL = "\t\t\t#elseif android\n"
 PS4_BLOCK = (
     LINUX_HEADER
     + "\t\t\t#if ps4\n"
-    "\t\t\t// PS4: no fontconfig and no fork() in the sandbox. Lime's font\n"
-    "\t\t\t// backend is stubbed on this target, so findFont() returns null\n"
-    "\t\t\t// without opening a file.\n"
-    '\t\t\t__defaultFonts.set("_sans", new DefaultFontSet(findFont("Noto Sans Regular")));\n'
-    '\t\t\t__defaultFonts.set("_serif", new DefaultFontSet(findFont("Noto Serif Regular")));\n'
-    '\t\t\t__defaultFonts.set("_typewriter", new DefaultFontSet(findFont("Noto Mono")));\n'
+    "\t\t\t// PS4: no fontconfig and no fork() in the sandbox. Fall back to\n"
+    "\t\t\t// the bundled Noto .ttf filenames if build-time fontName detection\n"
+    "\t\t\t// left fontName null.\n"
+    '\t\t\tvar _ps4Sans = findFont("Noto Sans Regular");\n'
+    '\t\t\tif (_ps4Sans == null) _ps4Sans = findFont("NotoSans-Regular.ttf");\n'
+    '\t\t\t__defaultFonts.set("_sans", new DefaultFontSet(_ps4Sans));\n'
+    '\t\t\tvar _ps4Serif = findFont("Noto Serif Regular");\n'
+    '\t\t\tif (_ps4Serif == null) _ps4Serif = findFont("NotoSerif-Regular.ttf");\n'
+    '\t\t\t__defaultFonts.set("_serif", new DefaultFontSet(_ps4Serif));\n'
+    '\t\t\tvar _ps4Mono = findFont("Noto Mono");\n'
+    '\t\t\tif (_ps4Mono == null) _ps4Mono = findFont("NotoMono-Regular.ttf");\n'
+    '\t\t\t__defaultFonts.set("_typewriter", new DefaultFontSet(_ps4Mono));\n'
     "\t\t\t#else\n"
 )
 
